@@ -50,7 +50,7 @@ class Parallel(unittest.TestCase):
         self.assertEqual(S.parallel_recommend(48, q2, 1048576, "int8", True, 64), 0)
         note = S.parallel_note(None, 48, q2, 1048576, "int8", True, 64)
         self.assertEqual(note, ["Several requests at once: off (one at a time). Each extra request at once would need about 13.3 GB of RAM "
-                                "at this context length, more than this PC has free next to the model (see docs/BATCHING.md)."])
+                                "at this context length, more than this PC has free next to the model."])
         asked = S.parallel_note(2, 48, q2, 1048576, "int8", True, 64)
         self.assertIn("; each also needs ~13.3 GB of RAM)", asked[0])
         self.assertIn("recommended for this card: one at a time. Each extra request at once would need about 13.3 GB of RAM at this "

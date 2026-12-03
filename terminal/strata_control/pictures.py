@@ -30,7 +30,6 @@ if sys.platform == "win32":
 import argparse
 import json
 import os
-import re
 import shutil
 import sys
 import threading
@@ -80,7 +79,8 @@ QWEN = Projector("mmproj-Qwen3.8-Flash-Next-BF16.gguf", 907543008, "b1a822597028
 SWIFT = Projector("mmproj-Swift-Qwen3.8-Flash-Next-BF16.gguf", 907543520, "cd1140f4abba943ce8d9fa92fed8407e389954d26907efde7b72153c75bd8a60",
                   "ukisai/Swift-1.5-Qwen3.8-Flash-Next-GSQ-RCO-GGUF", "99bb8f7f95c7aa7b24a36a7786a4f657b30f5d3d")
 #: The families whose weights are a GGUF shard set read by the Flash-Next engine: the original, its Coder, Unsloth's and Gyro's files all use the
-#: original's picture reader. NVFP4 ready-made packs, Qwen3.6 (its own engine path) and DeepSeek (its own picture tower) are not handled here.
+#: original's picture reader. The own-path families - Qwen3.6/Ornith (qwen35moe), Ternary Bonsai (qwen35), Hy4 (hy_v4_flash) - and DeepSeek
+#: (its own picture tower) are not handled here: their readers are pinned per release in setup.py, or, for Hy4, not shipped at all.
 PROJECTOR_BY_FAMILY = {"qwen": QWEN, "coder": QWEN, "unsloth": QWEN, "gyro": QWEN, "swift": SWIFT}
 FAMILIES = tuple(PROJECTOR_BY_FAMILY)
 
@@ -103,19 +103,15 @@ def family_of(cfg: dict, gguf: Path | None, asked: str | None = None) -> str | N
     without it the model's own file name and name decide (Swift's files are called Swift-..., Qwen3.6's start with Qwen3.6)."""
     if asked:
         low = asked.lower()
-        if low in ("hy4-flash", "inkling-2-mini"):
-            return low
         return low if low in PROJECTOR_BY_FAMILY else None
-    arch = str(cfg.get("arch") or "").lower()
-    if arch == "hy4flash" or "strata-hy4" in str(cfg.get("exe") or "").lower():
-        return "hy4-flash"
-    if arch == "inkling2_loop" or "strata-inkling" in str(cfg.get("exe") or "").lower():
-        return "inkling-2-mini"
+    arch = str(cfg.get("arch") or "").strip().lower()
+    if arch and arch != "qwen4exp":
+        # The two pinned readers here are the Flash-Next families' (architecture qwen4exp).  An own-path family has its own
+        # reader, pinned per release beside its weights - Qwen3.6/Ornith (qwen35moe), Ternary Bonsai (qwen35) - and the Hy4
+        # pack ships none (hy_v4_flash), so pairing any of them with a Flash-Next reader would be the wrong file.  A config
+        # with no arch (an older install) still goes by its names below.
+        return None
     names = [str(cfg.get("model_name") or "").lower(), (gguf.name.lower() if gguf else "")]
-    if any(n.startswith("hy4-flash") for n in names):
-        return "hy4-flash"
-    if any(n.startswith("inkling-2-mini") for n in names):
-        return "inkling-2-mini"
     from strata_control import retired
     if retired.config_reason(cfg) or any("deepseek" in n for n in names):      # never a DeepSeek config (retired.py)
         return None
@@ -246,77 +242,21 @@ def _room(folder: Path, need: int) -> None:
 
 # ----------------------------------------------------------------------------------------------------------- the reader
 
-def _numbers(value) -> list[int]:
-    if value is None or value == "":
-        return []
-    parts = list(value) if isinstance(value, (list, tuple, set)) else re.split(r"[;,\s]+", str(value))
-    out = []
-    for part in parts:
-        m = re.search(r"\d+", str(part))
-        if m:
-            out.append(int(m.group(0)))
-    return sorted(set(out))
-
-
-def _build(engine_dir: Path) -> dict:
-    try:
-        data = json.loads((engine_dir / "BUILD.json").read_text(encoding="utf-8-sig"))
-        return data if isinstance(data, dict) else {}
-    except (OSError, ValueError):
-        return {}
-
-
-def _reader_archs(engine_dir: Path) -> list[str]:
-    for name, keys in (("BUILD.json", ("vision_archs", "archs")), ("engine-component.json", ("archs",))):
-        try:
-            data = json.loads((engine_dir / name).read_text(encoding="utf-8-sig"))
-        except (OSError, ValueError):
-            continue
-        for key in keys:
-            if isinstance(data, dict) and data.get(key):
-                value = data[key]
-                parts = list(value) if isinstance(value, (list, tuple, set)) else re.split(r"[;,\s]+", str(value))
-                names = [str(p) for p in parts if str(p)]
-                if names:
-                    return names
-    return []
-
-
 def threads(logical: int | None = None) -> int:
     return max(1, min((logical if logical is not None else (os.cpu_count() or 8)) // 2, THREADS_CAP))
 
 
 def reader_section(engine_dir: Path, mmproj: Path, gguf: Path, asked: str, hardware: dict | None = None, previous: dict | None = None) -> tuple[dict | None, str]:
     """The run config's ``vision`` section for this engine folder and card, and one plain note when it is not what was asked for.
-    The same rule as setup (strata_control/vision_reader.py is the one place): the CPU reader under 24 GB of VRAM, the GPU reader from 24 GB; AMD and
-    Intel Arc get their GPU reader with the CPU one behind it; a Mac has one program for both. (None, note) when the folder has no reader at all."""
+    The same rule as setup (strata_control/vision_reader.py is the one place): the processor under 24 GB of graphics memory, the GPU
+    from 24 GB; the one program `strata-vision` is both readers, so the GPU reader falls back on itself without ``--gpu``.
+    (None, note) when the folder has no reader at all."""
     hw = hardware or {}
-    make = str(hw.get("make") or "").lower()
-    mac = make == "apple" or sys.platform == "darwin"
     windows = os.name == "nt"
-    wanted = vision_reader.wanted(asked, hw.get("vram_gb"), make, unified=mac)
+    wanted = vision_reader.wanted(asked, hw.get("vram_gb"))
     if wanted == "none":
         return None, ""
-    have = vision_reader.find(engine_dir, windows, mac=mac)
-    arch = hw.get("arch")
-    if mac:
-        reader = vision_reader.choose(engine_dir, wanted, windows=False, mac=True)
-    elif have["gpu"] is not None:
-        reader = vision_reader.choose(engine_dir, wanted, windows=windows, gpu_arch=str(arch or ""), archs=_reader_archs(engine_dir))
-    elif have["cpu"] is not None:
-        mode, note = wanted, ""
-        if mode == "gpu":                                        # the ready-made reader may cover fewer cards than the engine (setup.py prebuilt_vision)
-            build = _build(engine_dir)
-            built = _numbers(build.get("vision_archs", build.get("archs")))
-            try:
-                sm = int(arch)
-            except (TypeError, ValueError):
-                sm = None
-            if built and sm is not None and sm not in built and not (build.get("ptx") and sm > max(built)):
-                mode, note = "cpu", f"the picture reader has no code for your card (sm_{sm}): pictures are read on the CPU (a few seconds each)"
-        reader = vision_reader.Reader(mode, have["cpu"], note=note)
-    else:
-        reader = vision_reader.Reader("none", note="this engine has no picture reader: pictures off")
+    reader = vision_reader.choose(engine_dir, wanted, windows=windows)
     if reader.mode == "none" or reader.exe is None:
         return None, reader.note or WORDS["no_reader"]
     earlier = (previous or {}).get("max_tokens")
@@ -330,105 +270,6 @@ def reader_section(engine_dir: Path, mmproj: Path, gguf: Path, asked: str, hardw
 
 
 # ------------------------------------------------------------------------------------------------------------- the step
-
-def _fetch_strata_vision(fam_mod, config: Path, cfg: dict, foot: "discovery.Footprint", *, data_dir: str | Path | None = None,
-                         progress: Progress | None = None, cancel: threading.Event | None = None,
-                         endpoint: str | None = None, online: Callable[[str], bool] | None = None) -> dict:
-    report = progress or (lambda *_: None)
-    size, sha = fam_mod.FILES[fam_mod.VISION_FILE]
-    projector = Projector(fam_mod.VISION_FILE, size, sha, "", "")
-    args = [str(a) for a in cfg.get("args") or []]
-    native_raw = discovery._flag_value(args, "--native")
-    native_path = Path(native_raw) if native_raw else None
-    named_raw = discovery._flag_value(args, "--vision")
-    named = named_raw if named_raw and not named_raw.startswith("--") else None
-    data = run_folder(foot) or (Path(data_dir) if data_dir else None)
-    if data is None and native_path is not None:
-        for parent in native_path.parents:
-            if parent.name.lower() == "models":
-                data = parent.parent
-                break
-    cands: list[Path] = []
-    if named:
-        cands.append(Path(named))
-    if native_path is not None:
-        cands.append(native_path.parent / projector.name)
-    if data is not None:
-        cands.append(models_root(data) / fam_mod.FAMILY / projector.name)
-        cands.append(models_root(data) / projector.name)
-    seen: set[str] = set()
-    unique: list[Path] = []
-    for p in cands:
-        key = os.path.normcase(str(p))
-        if key not in seen:
-            seen.add(key)
-            unique.append(p)
-    found = find(unique, projector, report)
-    fetched = False
-    if found is None:
-        if named and Path(named).parent.is_dir():
-            out = Path(named)
-        elif native_path is not None:
-            out = native_path.parent / projector.name
-        elif data is not None:
-            out = models_root(data) / fam_mod.FAMILY / projector.name
-        else:
-            raise PicturesError("no_folder", WORDS["no_folder"])
-        acquisition.require("the picture files", "Load in the app, or strata install")
-        if endpoint is not None:
-            urls = [f"{endpoint.rstrip('/')}/{projector.name}"]
-        else:
-            urls = [u for src in fam_mod.sources(cfg=cfg) for u in fam_mod.urls_for(projector.name, src)]
-        if not urls:
-            raise PicturesError("failed", WORDS["failed"], f"no {fam_mod.TITLE} download source is configured")
-        _room(out.parent, projector.size)
-        probe = online or _online
-        out.parent.mkdir(parents=True, exist_ok=True)
-        partial = out.with_name(out.name + ".part")
-        any_online = False
-        last_err: Exception | None = None
-        for url in urls:
-            if not probe(url):
-                continue
-            any_online = True
-            try:
-                transfer.download(url, partial, size=projector.size, sha256=projector.sha256, cancel=cancel, what="the picture reader",
-                                  progress=lambda d, s: report("Downloading the picture files…", d, s))
-                last_err = None
-                break
-            except transfer.ChecksumMismatch:
-                raise PicturesError("checksum", f"{WORDS['checksum']} Try again.") from None
-            except transfer.Cancelled:
-                raise
-            except (transfer.TransferError, OSError) as exc:
-                last_err = exc
-        if not any_online:
-            raise PicturesError("offline", WORDS["offline"])
-        if last_err is not None:
-            raise PicturesError("failed", f"{WORDS['failed']} Try again; it continues where it stopped.", str(last_err)) from None
-        os.replace(partial, out)
-        try:
-            _mark(out).write_text(f"sha256 {projector.sha256}", encoding="utf-8")
-        except OSError:
-            pass
-        found, fetched = out, True
-    report("The picture files are ready.", projector.size, projector.size)
-    return {"mmproj": str(found), "vision": None, "fetched": fetched, "note": "", "data_dir": str(data) if data else None, "family": fam_mod.FAMILY}
-
-
-def _fetch_hy4(config: Path, cfg: dict, foot: "discovery.Footprint", *, data_dir: str | Path | None = None,
-               progress: Progress | None = None, cancel: threading.Event | None = None,
-               endpoint: str | None = None, online: Callable[[str], bool] | None = None) -> dict:
-    from strata_control import hy4_family
-    return _fetch_strata_vision(hy4_family, config, cfg, foot, data_dir=data_dir, progress=progress, cancel=cancel, endpoint=endpoint, online=online)
-
-
-def _fetch_inkling(config: Path, cfg: dict, foot: "discovery.Footprint", *, data_dir: str | Path | None = None,
-                   progress: Progress | None = None, cancel: threading.Event | None = None,
-                   endpoint: str | None = None, online: Callable[[str], bool] | None = None) -> dict:
-    from strata_control import inkling_family
-    return _fetch_strata_vision(inkling_family, config, cfg, foot, data_dir=data_dir, progress=progress, cancel=cancel, endpoint=endpoint, online=online)
-
 
 def fetch(config_path: str | Path, *, engine_dir: str | Path, asked: str = "yes", data_dir: str | Path | None = None, family: str | None = None,
           hardware: dict | None = None, progress: Progress | None = None, cancel: threading.Event | None = None,
@@ -448,19 +289,6 @@ def fetch(config_path: str | Path, *, engine_dir: str | Path, asked: str = "yes"
     foot = discovery.footprint(cfg, config)
     gguf = foot.weights[0] if foot.weights else None
     name = family_of(cfg, gguf, family)
-    if name == "hy4-flash":
-        return _fetch_hy4(config, cfg, foot, data_dir=data_dir, progress=progress, cancel=cancel, endpoint=endpoint, online=online)
-    if name == "inkling-2-mini":
-        got = _fetch_inkling(config, cfg, foot, data_dir=data_dir, progress=progress, cancel=cancel, endpoint=endpoint, online=online)
-        # The reader is built into the engine (no vision section): say which one this card gets, for the caller to write as `--vision-reader gpu|cpu`
-        # (the engine decides by itself when it is not there; the server fills it in at start for a config that has none).  Same rule as setup.
-        hw = hardware or {}
-        make = str(hw.get("make") or "").lower()
-        mac = make == "apple" or sys.platform == "darwin"
-        mode = vision_reader.inkling_reader(asked, hw.get("vram_gb"), make, mac=mac)
-        got["reader"] = mode if mode in ("gpu", "cpu") else None
-        got["reader_note"] = next((text for warn, text in vision_reader.inkling_lines(asked, mode, hw.get("vram_gb"), make, mac=mac) if warn), "")
-        return got
     projector = PROJECTOR_BY_FAMILY.get(name) if name else None
     if projector is None or gguf is None:
         raise PicturesError("unsupported", WORDS["unsupported"])

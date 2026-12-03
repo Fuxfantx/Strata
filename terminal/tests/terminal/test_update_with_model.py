@@ -13,8 +13,6 @@ import argparse
 import contextlib
 import io
 import json
-import os
-import shutil
 import socket
 import sys
 import threading
@@ -45,9 +43,19 @@ class Script:
 
 
 def free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+    """A port the test can bind twice: Windows reserves some dynamic ranges, and bind(0) can hand one out."""
+    for _ in range(50):
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        try:
+            with socket.socket() as check:
+                check.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                check.bind(("127.0.0.1", port))
+        except OSError:
+            continue
+        return port
+    raise RuntimeError("no bindable loopback port found")
 
 
 class ModelCase(UpdaterCase):

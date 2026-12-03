@@ -1,0 +1,111 @@
+#version 450
+
+#extension GL_EXT_control_flow_attributes : require
+
+#extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
+
+// Direct Hy4c matmul: A is codes + a per-tensor f32 scale plane, B is the f32 activation and D is f32.  One invocation
+// owns one output element, so this version favours correctness over tile reuse; the layout follows the MMQ
+// push-constant contract.
+layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+
+layout(binding = 0) readonly buffer A { uint acodes[]; };
+layout(binding = 1) readonly buffer S { float ascale[]; };
+layout(binding = 2) readonly buffer C { float codebook[]; };
+layout(binding = 3) readonly buffer B { float bf32[]; };
+layout(binding = 4) writeonly buffer D { float outv[]; };
+
+layout(push_constant) uniform P {
+    uint M; uint N; uint K;
+    uint stride_a; uint stride_b; uint stride_d;
+    uint batch_stride_a; uint batch_stride_b; uint batch_stride_d;
+    uint base_work_group_z; uint num_batches;
+    uint k_split;
+    uint ne02; uint ne12; uint broadcast2; uint broadcast3;
+    uint padded_N;
+    uint k_units_per_tile;
+    uint work_units_per_group;
+    uint groups_with_extra_unit;
+    uint k_units_mp;
+    uint blocks_m_mp;
+    uint blocks_n_mp;
+    uint ne12_mp;
+    uint broadcast2_mp;
+    uint broadcast3_mp;
+    uint div_Ls0;
+    uint div_Ls1;
+    uint row_base;
+} p;
+
+#if defined(CSQ8)
+#define CODE_BITS 3u
+#define CB_OFFSET 0u
+#define BLOCK_WORDS 48u
+#define VECTOR 0
+#elif defined(CSQ4)
+#define CODE_BITS 2u
+#define CB_OFFSET 8u
+#define BLOCK_WORDS 32u
+#define VECTOR 0
+#elif defined(VQ4_128)
+#define CODE_BITS 7u
+#define CB_OFFSET 12u
+#define BLOCK_WORDS 28u
+#define VECTOR 1
+#elif defined(VQ4_64)
+#define CODE_BITS 6u
+#define CB_OFFSET 524u
+#define BLOCK_WORDS 24u
+#define VECTOR 1
+#else
+#error "matmul_hy4c: no type selected"
+#endif
+
+uint code_at(const uint block_base, const uint e) {
+    const uint idx = VECTOR != 0 ? e / 4u : e;
+    const uint bit = idx * CODE_BITS;
+    const uint w = block_base + (bit >> 5u);
+    const uint sh = bit & 31u;
+    uint v = acodes[w] >> sh;
+    if (sh + CODE_BITS > 32u) {
+        v |= acodes[w + 1u] << (32u - sh);
+    }
+    return v & ((1u << CODE_BITS) - 1u);
+}
+
+void main() {
+    // One workgroup owns one output row, so the row count is the x grid and a head wider than the device's workgroup
+    // limit is dispatched in row windows.  `row` is the absolute row: the A row and the scale plane are indexed by it.
+    const uint row = gl_GlobalInvocationID.x + p.row_base;
+    const uint col = gl_GlobalInvocationID.y;
+    const uint bat = gl_GlobalInvocationID.z;
+    if (row >= p.M || col >= p.N || bat >= p.num_batches) {
+        return;
+    }
+
+    const uint nb_row = p.stride_a / 512u;
+    const uint a_row_words = nb_row * BLOCK_WORDS;
+    // batch_stride_a is in weights (the MMQ push-constant contract), so it converts to words the same way a row does;
+    // the scale plane of a batched tensor is [nb_row, M, batch] and therefore needs the batch in its row index.
+    const uint a_base = bat * (p.batch_stride_a / 512u) * BLOCK_WORDS + row * a_row_words;
+    const uint scale_row = bat * p.M + row;
+    // B is the f32 activation: one element per column of stride_b, the batch stride in elements.
+    const uint b_base = bat * p.batch_stride_b + col * p.stride_b;
+
+    float sum = 0.0f;
+    for (uint kb = 0; kb < p.K; kb += 512u) {
+        const uint block = kb / 512u;
+        const uint block_base = a_base + block * BLOCK_WORDS;
+        const float d = ascale[scale_row * nb_row + block];
+        for (uint j = 0; j < 512u && kb + j < p.K; j += 32u) {
+            [[unroll]] for (uint t = 0; t < 32u; ++t) {
+                const uint e = j + t;
+                const uint code = code_at(block_base, e);
+                const float av = VECTOR != 0 ? codebook[CB_OFFSET + code * 4u + (e & 3u)]
+                                             : codebook[CB_OFFSET + code];
+                sum += av * d * bf32[b_base + kb + e];
+            }
+        }
+    }
+    outv[bat * p.batch_stride_d + col * p.stride_d + row] = sum;
+}

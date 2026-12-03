@@ -1,8 +1,7 @@
 /** Install the official connector into Strata's own data folder, without sudo. */
 import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, lstat, rename, rm, chmod, writeFile, access } from 'node:fs/promises';
-import { constants } from 'node:fs';
+import { mkdir, mkdtemp, lstat, rename, rm, chmod, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { require as requireAcquisition } from './acquisition.mjs';

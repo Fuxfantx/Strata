@@ -208,7 +208,10 @@ class RecipeTests(unittest.TestCase):
         path.unlink()
         outside = self.root / "outside.json"
         outside.write_bytes(original)
-        path.symlink_to(outside)
+        try:
+            path.symlink_to(outside)
+        except OSError as exc:                     # Windows without Developer Mode: the link can not be made at all
+            self.skipTest(f"symbolic links are not available here: {exc}")
         with self.assertRaisesRegex(profiles.ProfileError, "regular file"):
             recipes.load("local", "restart")
 

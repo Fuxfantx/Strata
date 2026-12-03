@@ -8,11 +8,8 @@ they need (the sibling smoke.py, strata_tokenizer.py) must come from the bundle 
 from __future__ import annotations
 
 import ast
-import glob
-import os
 import re
 import shutil
-import subprocess
 import sys
 import tempfile
 import unittest

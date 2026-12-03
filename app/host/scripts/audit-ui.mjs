@@ -5,9 +5,8 @@
  *   node scripts/audit-ui.mjs
  *
  * Static checks over the app's own stylesheet and the synced kit copy. Everything
- * it asserts is a rule from src/styles/app.css's header comment or
- * docs/interaction-guidelines.md, so a failure means one of those documents and
- * the code disagree.
+ * it asserts is a rule from src/styles/app.css's header comment, so a failure means
+ * that document and the code disagree.
  *
  * Exits non-zero when anything fails, so it can gate a release.
  */
@@ -330,17 +329,24 @@ for (const file of [...readdirSync(join(ROOT, 'src'), { recursive: true })].filt
 }
 
 // Every <Icon name="..."> must resolve to a symbol in the sprite, or it renders
-// as an empty box at runtime.
+// as an empty box at runtime. The declared IconName union is checked too, because
+// model-family glyphs are returned from a function (lib/model-icons.ts) and never
+// appear as a literal in a component. Digits belong in both names: family-edge0.
 const sprite = readFileSync(join(ROOT, 'public/icons/sprite.svg'), 'utf8');
-const symbols = new Set([...sprite.matchAll(/id="i-([a-z-]+)"/g)].map((m) => m[1]));
+const symbols = new Set([...sprite.matchAll(/id="i-([a-z0-9-]+)"/g)].map((m) => m[1]));
 const referenced = new Set();
 for (const file of [...readdirSync(join(ROOT, 'src'), { recursive: true })].filter((f) => /\.tsx$/.test(String(f)))) {
   const full = join(ROOT, 'src', String(file));
   if (!statSync(full).isFile()) continue;
-  for (const m of readFileSync(full, 'utf8').matchAll(/<(?:Icon|IconBtn)\s[^>]*?\bname="([a-z-]+)"/g)) referenced.add(m[1]);
+  for (const m of readFileSync(full, 'utf8').matchAll(/<(?:Icon|IconBtn)\s[^>]*?\bname="([a-z0-9-]+)"/g)) referenced.add(m[1]);
 }
 for (const name of referenced) {
   if (!symbols.has(name)) fail('src', 0, `icon "${name}" is referenced but not in the sprite: add a <symbol id="i-NAME"> to public/icons/sprite.svg`);
+}
+const iconType = /export type IconName =([\s\S]*?);/.exec(readFileSync(join(ROOT, 'src/components/ui.tsx'), 'utf8'));
+if (!iconType) fail('src/components/ui.tsx', 0, 'the IconName union could not be read, so the icon check is incomplete');
+for (const m of (iconType?.[1] ?? '').matchAll(/'([a-z0-9-]+)'/g)) {
+  if (!symbols.has(m[1])) fail('src/components/ui.tsx', 0, `IconName "${m[1]}" has no sprite symbol: add a <symbol id="i-${m[1]}"> to public/icons/sprite.svg`);
 }
 
 /* ---------------------------------------------------------- undefined classes -- */

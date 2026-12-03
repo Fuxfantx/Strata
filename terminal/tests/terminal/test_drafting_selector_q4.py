@@ -124,6 +124,13 @@ class SmallPacks(unittest.TestCase):
             out.unlink()
             self.assertEqual(drafting.pack_path(self.data, eng), self.q4, "a missing file is not used")
 
+    def test_a_marker_that_is_not_an_object_is_rechecked_and_not_a_crash(self):
+        out = self.convert()
+        marker = out.with_name(out.name + ".ok")
+        marker.write_text("[]", encoding="utf-8")            # a damaged marker: the file is hashed again and the marker rewritten
+        self.assertTrue(drafting.converted_ok(self.data, size=self.pins["size"], sha256=self.pins["sha256"]))
+        self.assertIsInstance(json.loads(marker.read_text(encoding="utf-8")), dict)
+
     def test_a_q4_pack_that_is_not_the_pinned_one_is_left_alone(self):
         self.assertIsNone(self.convert(source_sha256="0" * 64))
         self.assertFalse(drafting.converted_path(self.data).exists())

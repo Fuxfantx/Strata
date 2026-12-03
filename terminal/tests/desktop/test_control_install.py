@@ -73,30 +73,6 @@ class ControlModeTests(unittest.TestCase):
             S.run([sys.executable, str(tool), "--help"], check=False)
         runner.assert_called_once()
 
-    def test_the_mac_preparation_tools_in_metal_tools_may_run_and_nothing_else_beside_them(self):
-        # mac_repack() and mac_stream run metal/tools/metal_repack.py and stream_experts.py (mac_tools_dir() = ROOT/metal/tools): the bundled Mac tools, like tools/*.py
-        S = self.S
-        done = subprocess.CompletedProcess([], 0)
-        for tool in ("metal_repack.py", "stream_experts.py"):
-            with self.subTest(allowed=tool), mock.patch.object(S.subprocess, "run", return_value=done) as runner:
-                S.run([sys.executable, str(ROOT.parent / "engine" / "metal" / "tools" / tool), "--help"], check=False)
-                runner.assert_called_once()
-        # a ".." climb out of metal/tools to a REAL setup.py (the Terminal's, since the 0.2.16 layout): refused for the climb, not for a missing file
-        escape = ROOT.parent / "engine" / "metal" / "tools" / ".." / ".." / ".." / "terminal" / "setup.py"
-        self.assertTrue(escape.resolve().is_file(), escape)
-        for refused in (
-            [sys.executable, "-m", "metal.tools.metal_repack"],                      # -m is never allowed
-            ["python3", str(ROOT.parent / "engine" / "metal" / "tools" / "metal_repack.py")],          # another interpreter
-            [sys.executable, str(ROOT.parent / "engine" / "metal" / "kernels" / "evil.py")],           # another folder of the bundle
-            [sys.executable, str(ROOT.parent / "engine" / "metal" / "evil.py")],                       # metal/ itself
-            [sys.executable, str(self.home / "metal" / "tools" / "metal_repack.py")],  # a copy in the install folder
-            [sys.executable, str(escape)],
-            [sys.executable],
-        ):
-            with self.subTest(refused=refused), mock.patch.object(S.subprocess, "run", side_effect=AssertionError("ran")):
-                with self.assertRaises(S.acquisition.AcquisitionRefused):
-                    S.run(refused)
-
     def test_no_package_is_installed(self):
         S = self.S
         with mock.patch.object(S, "run", side_effect=AssertionError("pip")), \
@@ -112,9 +88,7 @@ class ControlModeTests(unittest.TestCase):
         empty.mkdir()
         gpu = {"index": 0, "vram_gb": 12.0}
         with mock.patch.dict(os.environ, {"STRATA_COMPONENTS_DIR": str(empty)}), \
-                mock.patch.object(S, "download", side_effect=AssertionError("fetched")), \
-                mock.patch.object(S, "build_engine", side_effect=AssertionError("built")), \
-                mock.patch.object(S, "get_prebuilt", side_effect=AssertionError("fetched an engine")):
+                mock.patch.object(S, "download", side_effect=AssertionError("fetched")):
             found, eng, meta, libs, chosen, vision = S.engine_step(mock.Mock(build=False, prebuilt=None), gpu, False, [], 13, "gpu")
         self.assertIsNone(found, "no llama.cpp tree: the engine is the component, gguf-py is vendored")
         self.assertFalse((self.home / "third_party" / "llama.cpp").exists(), "nothing is fetched into the install folder")
@@ -181,7 +155,7 @@ class ControlModeTests(unittest.TestCase):
         out = Path(self.tmp.name) / "control"
         out.mkdir()
         record = stage.add_installer(out)
-        for name in ("setup.py", "ref/load.py", "tools/strata_mcp.py", "tools/iq_pack.py", "data/draft_vocab.bin"):
+        for name in ("setup.py", "tools/strata_mcp.py", "tools/iq_pack.py", "data/draft_vocab.bin"):
             self.assertTrue((out / name).is_file(), name)
         self.assertIn("tools/strata_pack.py", record["files"])
         # every module setup.py's preparation steps run exists in the bundle
@@ -359,19 +333,6 @@ class InstallerServerTests(unittest.TestCase):
         self.assertEqual(three["download"]["done_gb"], three["download"]["total_gb"])
         # not a download once setup prepares the files
         self.assertNotIn("download", self.mcp.combined_progress({"step": "6/7: preparing the model for Strata", "download": {"x": 1}}, job))
-
-    def test_a_pack_with_many_files_reports_the_whole_pack(self):
-        S = self.mcp.Strata(self.root, ROOT).setup_module()
-        files = self.mcp.expected_files(S, "nvfp4", "NVFP4", self.root / "models", False)
-        self.assertGreater(len(files), 5)
-        self.assertTrue(all(f["bytes"] for f in files), "a ready-made pack pins every file's size")
-        big = next(f for f in files if f["path"].endswith("experts.bin"))
-        Path(big["path"]).parent.mkdir(parents=True)
-        Path(big["path"] + ".part").write_bytes(b"x" * 1000)
-        prog = self.mcp.combined_progress({"step": "5/7: downloading"}, {"files": files, "total_gb": 128.0})
-        model = prog["parts"][0]
-        self.assertEqual((model["kind"], model["state"], model["files_done"], model["files_total"]), ("model", "downloading", 0, len(files)))
-        self.assertAlmostEqual(model["total_gb"], sum(f["bytes"] for f in files) / 1e9, places=2)
 
     def test_a_config_with_only_some_parts_is_not_ready(self):
         """The config names the first part only; 'ready' used to mean that part exists."""

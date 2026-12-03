@@ -6,7 +6,7 @@ a model set is the names setup.py and the catalog give it.  Add a class or a set
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 GIB = 1 << 30
 
@@ -33,22 +33,11 @@ class Machine:
 
 
 MACHINES: tuple[Machine, ...] = (
-    Machine("nv_resident", "NVIDIA all-resident (RTX PRO 5000 class, 72 GB)", "linux", "x86_64", "cuda", ("sm_120",),
-            "NVIDIA RTX PRO 5000 Blackwell", "nvidia", 72.0, 256.0, arch_field=120),
-    Machine("nv_12gb_streaming", "NVIDIA 12 GB streaming (RTX 3060)", "linux", "x86_64", "cuda", ("sm_86",),
-            "NVIDIA GeForce RTX 3060", "nvidia", 12.0, 64.0, arch_field=86),
-    Machine("dgx_spark", "DGX Spark (linux-aarch64, GB10)", "linux", "aarch64", "cuda", ("sm_121",),
-            "NVIDIA GB10", "nvidia", 0.0, 128.0, arch_field=121, unified=True),
-    Machine("strix_halo_win", "Strix Halo Windows (gfx1151)", "windows", "x86_64", "hip", ("gfx1151",),
-            "AMD Radeon(TM) 8060S Graphics", "amd", 0.0, 128.0, arch_field="gfx1151", unified=True),
-    Machine("r9700_linux", "Radeon AI PRO R9700 (gfx1201, Linux)", "linux", "x86_64", "hip", ("gfx1201",),
-            "AMD Radeon AI PRO R9700", "amd", 32.0, 128.0, arch_field="gfx1201"),
-    Machine("arc_a750", "Intel Arc A750 (SYCL)", "linux", "x86_64", "sycl", ("arc_a",),
-            "Intel(R) Arc(TM) A750 Graphics", "intel", 8.0, 32.0),
-    Machine("mac_small", "Mac M-series, small memory (16 GB)", "macos", "arm64", "metal", (),
-            "Apple M4", "apple", 0.0, 16.0, unified=True),
-    Machine("mac_large", "Mac M-series, large memory (128 GB)", "macos", "arm64", "metal", (),
-            "Apple M4 Max", "apple", 0.0, 128.0, unified=True),
+    # The machines this branch runs on: Snapdragon PCs, one engine (strata-vk, Vulkan), graphics memory shared with the CPU.
+    Machine("snapdragon_x2", "Snapdragon X2 Elite (Adreno X2-90, 64 GB)", "windows", "arm64", "vulkan", (),
+            "Qualcomm Adreno X2-90", "qualcomm", 0.0, 64.0, unified=True),
+    Machine("snapdragon_x", "Snapdragon X Elite (Adreno X1-85, 16 GB)", "windows", "arm64", "vulkan", (),
+            "Qualcomm Adreno X1-85", "qualcomm", 0.0, 16.0, unified=True),
 )
 
 

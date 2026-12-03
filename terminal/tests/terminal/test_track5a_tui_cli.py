@@ -1,5 +1,5 @@
 """Regression tests for Track 5A TUI/CLI fixes:
-- PR #6451 extra path: Swift shard 1 `--ple-gguf` on re-launch without `--model-path` and on Mac (`mac_fit.engine_args`).
+- PR #6451 extra path: Swift shard 1 `--ple-gguf` on re-launch without `--model-path`.
 - PR #6512 + `strata connect` (all 6 harnesses: claude-code, codex, opencode, cline, pi, openclaw + `--dry-run`) + Issues #6459, #6460, #6463.
 - Issue #6519: `[TUI] can't reset a setting with [Del]` on `AdvancedScreen`.
 """
@@ -15,18 +15,10 @@ from unittest import mock
 
 from strata_cli.launch import app as launch_app
 from strata_cli.launch import adopt, harness, params as P, runner, settings as S
-from strata_control import mac_fit
 from tests.terminal.launch_support import Home, run_cli
 
 
 class SwiftPleShardPaths(unittest.TestCase):
-    def test_mac_fit_engine_args_uses_shard_1_for_swift(self):
-        shards = [Path("/m/Swift-IQ3_XXS-00001-of-00002.gguf"), Path("/m/Swift-IQ3_XXS-00002-of-00002.gguf")]
-        swift_args = mac_fit.engine_args(Path("/p"), shards, Path("/rt"), 32768, family="swift")
-        qwen_args = mac_fit.engine_args(Path("/p"), shards, Path("/rt"), 32768, family="qwen")
-        self.assertEqual(swift_args[swift_args.index("--ple-gguf") + 1], str(shards[0]))
-        self.assertEqual(qwen_args[qwen_args.index("--ple-gguf") + 1], str(shards[1]))
-
     def test_adopt_prepared_files_without_model_path_keeps_swift_shard_1_and_reuses_saved_folder(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -131,18 +123,6 @@ class HarnessAndConnectTrack5A(unittest.TestCase):
             self.assertIsNotNone(data2["write"]["written"][0]["backup"])
             self.assertEqual(target_path.read_text(encoding="utf-8"), original)
             self.assertFalse(Path(data2["write"]["written"][0]["backup"]).exists())
-
-    def test_details_md_opencode_uses_providers_key(self):
-        details = Path(__file__).resolve().parents[3] / "docs" / "DETAILS.md"
-        text = details.read_text(encoding="utf-8")
-        marker = "- **OpenCode:** a starting point for `opencode.json`."
-        self.assertIn(marker, text)
-        after = text.split(marker, 1)[1]
-        block = after.split("```json\n", 1)[1].split("\n  ```", 1)[0]
-        parsed = json.loads(block)
-        self.assertIn("providers", parsed)
-        self.assertNotIn("provider", parsed)
-
 
 class AdvancedScreenDeleteReset6519(unittest.TestCase):
     def _make_ctx(self, extra: dict[str, str], base_args: list[str]):

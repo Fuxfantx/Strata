@@ -54,7 +54,7 @@ async function startHost({ python } = {}) {
     stdio: 'ignore',
   });
   const base = `http://127.0.0.1:${port}`;
-  for (let i = 0; i < 100; i++) {
+  for (let i = 0; i < 300; i++) {                 // 30 s: the full suite starts many hosts at once
     try {
       const res = await fetch(`${base}/api/health`);
       if (res.ok) return { child, base, home };
@@ -65,7 +65,7 @@ async function startHost({ python } = {}) {
   throw new Error('the host did not become healthy');
 }
 
-test('an unconfigured engine is reported as unavailable rather than guessed at', { timeout: 30000 }, async () => {
+test('an unconfigured engine is reported as unavailable rather than guessed at', { timeout: 90000 }, async () => {
   const { child, base } = await startHost();
   try {
     const r = await fetch(`${base}/api/tune/engine`);
@@ -105,7 +105,7 @@ test('the tuning plan comes from the engine binary and excludes what it cannot a
     const r = await fetch(`${base}/api/tune/plan`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ engine, backend: 'metal', model: 'fixture', objective: 'generation' }),
+      body: JSON.stringify({ engine, backend: 'vulkan', model: 'fixture', objective: 'generation' }),
     });
     // Read the body once: consuming it in an assertion message leaves nothing for `.json()`.
     const raw = await r.text();
@@ -118,9 +118,9 @@ test('the tuning plan comes from the engine binary and excludes what it cannot a
       'only the dimensions whose flags this binary accepts may be searched');
 
     const excluded = Object.fromEntries(plan.excluded.map((e) => [e.id, e.reason]));
-    for (const id of ['vram_reserve', 'pcie_frac']) {
+    for (const id of ['kv_grow', 'spec_min_p']) {
       assert.ok(excluded[id], `${id} must be excluded and explained`);
-      assert.match(excluded[id], /does not accept|NVIDIA\/AMD/);
+      assert.match(excluded[id], /does not accept/);
     }
     // The bound is displayed before a sweep starts, and the repeat floor is the specification's.
     assert.equal(plan.repeats, 3);
@@ -128,6 +128,25 @@ test('the tuning plan comes from the engine binary and excludes what it cannot a
   } finally {
     child.kill('SIGKILL');
     await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('a removed backend is refused instead of planned', { timeout: 30000 }, async () => {
+  // The CLI keeps only the backends this branch's engine is built for (vulkan, cpu). An upstream
+  // family must be a typed refusal, not a plan about an engine type that is not carried here.
+  const { child, base } = await startHost();
+  try {
+    const r = await fetch(`${base}/api/tune/plan`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ engine: 'no-such-engine', backend: 'metal', model: 'fixture' }),
+    });
+    const raw = await r.text();
+    assert.equal(r.status, 400, raw);
+    const body = JSON.parse(raw);
+    assert.match(String(body.error), /invalid choice/);
+  } finally {
+    child.kill('SIGKILL');
   }
 });
 

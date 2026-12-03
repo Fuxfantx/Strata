@@ -95,8 +95,8 @@ class DefaultSource(unittest.TestCase):
 
 
 class ArmCopyFollowsLaterPasses(unittest.TestCase):
-    """make_local_feed.py copies strata-feed.json to strata-feed-linux-aarch64.json after its own build-feed pass; a later pass (the shape engines) must
-    refresh that copy, or the ARM64 Terminal reads a feed without the engines (GRID's Spark cell: "the update feed has no engine for Inkling-2-Mini")."""
+    """make_local_feed.py copies strata-feed.json to strata-feed-linux-aarch64.json after its own build-feed pass; a later pass (the engine
+    components) must refresh that copy, or the ARM64 Terminal reads a feed without the engines."""
 
     def test_a_later_pass_rewrites_the_arm_copy(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -190,7 +190,7 @@ class CommonFeedStaysReadableByOldClients(unittest.TestCase):
     def test_the_published_parser_set_is_the_reason(self):
         """The platforms a 0.1.52 Control accepts are the four below; a feed with a fifth is refused whole, which is why linux-aarch64 has its own file."""
         self.assertEqual(sorted(set(feedmod.PLATFORMS) - {"linux-aarch64"}),
-                         ["linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86_64"])
+                         ["linux-x86_64", "macos-arm64", "macos-x86_64", "windows-arm64", "windows-x86_64"])
 
 
 if __name__ == "__main__":

@@ -10,7 +10,7 @@ import { compactionThreshold, localOutputBudget } from '../server/agent/profile.
 
 const limitOf = window => compactionThreshold(window, localOutputBudget(window));
 
-function scripted({ total, nodes, provider = 'strata-local', model = 'inkling' }) {
+function scripted({ total, nodes, provider = 'strata-local', model = 'qwen36-ud-q4_k_xl' }) {
   const attempts = [];
   const agent = { session: { requestHeader: () => ({ config: { provider, model } }) } };
   const meter = { measure: () => ({ nodes, totalTokens: total() }) };
@@ -28,7 +28,7 @@ test('the limits the profile writes: 16K starts below the fixed part, 32K and 12
 });
 
 test('a range is left alone when the rest of the conversation already reaches the limit', async () => {
-  const limits = { 'strata-local': { inkling: limitOf(16384) } };
+  const limits = { 'strata-local': { 'qwen36-ud-q4_k_xl': limitOf(16384) } };
   // 12,000 tokens in all: 1,500 in the range, 10,500 outside it (system prompt, tools, the newest steps)
   const s = scripted({ total: () => 12000, nodes: [{ seq: 1, tokens: 600 }, { seq: 2, tokens: 900 }] });
   guardPressureCompaction(s.compaction, s.meter, () => {}, limits);
@@ -40,7 +40,7 @@ test('a range is left alone when the rest of the conversation already reaches th
 });
 
 test('a range that brings the conversation under the limit is still summarised', async () => {
-  const limits = { 'strata-local': { inkling: limitOf(32768) } };
+  const limits = { 'strata-local': { 'qwen36-ud-q4_k_xl': limitOf(32768) } };
   // 20,200 tokens in all (over the 20,071 limit): 8,000 in the range, 12,200 outside it, under the limit once the range is a summary
   const s = scripted({ total: () => 20200, nodes: [{ seq: 1, tokens: 3000 }, { seq: 2, tokens: 5000 }] });
   guardPressureCompaction(s.compaction, s.meter, () => {}, limits);
@@ -53,7 +53,7 @@ test('without a limit for the model, or without a measured total, nothing change
   guardPressureCompaction(none.compaction, none.meter, () => {}, { 'strata-local': { other: 10036 } });
   assert.equal(await none.compact('pressure'), 'checkpoint');
   const unmeasured = scripted({ total: () => undefined, nodes: [{ seq: 1, tokens: 600 }, { seq: 2, tokens: 900 }] });
-  guardPressureCompaction(unmeasured.compaction, unmeasured.meter, () => {}, { 'strata-local': { inkling: 10036 } });
+  guardPressureCompaction(unmeasured.compaction, unmeasured.meter, () => {}, { 'strata-local': { 'qwen36-ud-q4_k_xl': 10036 } });
   assert.equal(await unmeasured.compact('pressure'), 'checkpoint');
   const old = scripted({ total: () => 50000, nodes: [{ seq: 1, tokens: 600 }, { seq: 2, tokens: 900 }] });
   guardPressureCompaction(old.compaction, old.meter, () => {});
@@ -61,7 +61,7 @@ test('without a limit for the model, or without a measured total, nothing change
 });
 
 test('the preset hands the limits to the compaction plugin and stays deterministic', () => {
-  const limits = { 'strata-local': { inkling: 10036 } };
+  const limits = { 'strata-local': { 'qwen36-ud-q4_k_xl': 10036 } };
   const row = standardPreset({ compactionLimits: limits }).plugins.find(p => p.id === 'compaction').config.find(p => p.id === 'strata-compaction');
   assert.deepEqual(row.config, { limits });
   assert.equal(JSON.stringify(standardPreset({ compactionLimits: limits })), JSON.stringify(standardPreset({ compactionLimits: limits })));

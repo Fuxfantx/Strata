@@ -3,13 +3,12 @@ this PC), test-started and switched to, with no feed and no network. The file th
 
 import tarfile
 import unittest
-from pathlib import Path
 from unittest import mock
 
 from strata_control import updater
 from tests.terminal import update_fixture as fx
 from feed_tool import pack_engine      # noqa: E402  (update_fixture puts packaging/ on the path)
-from tests.terminal.test_updater import PLATFORM, UpdaterCase
+from tests.terminal.test_updater import UpdaterCase
 
 
 class InstallEngineFile(UpdaterCase):

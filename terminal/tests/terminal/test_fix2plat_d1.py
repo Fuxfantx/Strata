@@ -8,7 +8,6 @@ the message names the exact file(s) and sizes to copy in.  Synthetic small files
 from __future__ import annotations
 
 import hashlib
-import json
 import tempfile
 import unittest
 from pathlib import Path

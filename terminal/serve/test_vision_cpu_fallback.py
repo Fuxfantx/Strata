@@ -1,4 +1,4 @@
-"""The picture reader reads on the processor instead of ending the launch (owner, 2026-11-10): the NVIDIA reader (strata-vision) is the CPU reader too,
+"""The picture reader reads on the processor instead of ending the launch (owner, 2026-11-10): the one reader (strata-vision) is the CPU reader too,
 without --gpu, so a GPU reader that does not start - resident or on demand, whatever the cause - falls back to it, with one log line; when the cause was a
 card with no room, the words for the Terminal's summary go with it (Vision.cpu_note, /metrics engine.vision_note, Runner.report_vision).
 
@@ -50,9 +50,9 @@ class Construction(unittest.TestCase):
     def test_a_cpu_reader_has_nothing_to_fall_back_to(self):
         self.assertIsNone(self.make(gpu=False).fallback)
 
-    def test_amd_readers_keep_their_own_cpu_reader(self):
-        self.assertIsNone(self.make(exe="/engine/strata-vision-hip").fallback)                       # no cpu_exe next to it: nothing to fall back to
-        v = self.make(exe="/engine/strata-vision-hip", cpu_exe="/engine/strata-vision")
+    def test_a_config_that_names_another_reader_keeps_its_own_cpu_reader(self):
+        self.assertIsNone(self.make(exe="/engine/gpu-reader").fallback)                       # no cpu_exe next to it: nothing to fall back to
+        v = self.make(exe="/engine/gpu-reader", cpu_exe="/engine/strata-vision")
         self.assertTrue(v.fallback[0][0].endswith("strata-vision"))
 
 
@@ -163,6 +163,7 @@ class Fallback(unittest.TestCase):
         self.start(v)
         self.assertIn("could not start on graphics card 3. The reason", v.cpu_note)
 
+    @unittest.skipIf(sys.platform == "win32", "the Mac branch assumes the POSIX child environment")
     def test_on_a_mac_there_is_no_card_number(self):
         v = self.vision("""
             print("ERR cannot load the vision encoder x.gguf", flush=True)

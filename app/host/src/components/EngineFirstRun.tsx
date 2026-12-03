@@ -32,23 +32,20 @@ export const WITH_CONTROL = " (with the Strata setup update)";
 
 /** Shape of `/api/control/status` used to decide whether the first-run engine card should appear. */
 export interface ControlStatusEngine {
-    engine?: { usable?: boolean; shapes?: { shape?: string; usable?: boolean }[] } | null;
-    shapeEngines?: { shape?: string; usable?: boolean }[];
+    engine?: { usable?: boolean } | null;
     anyUsableEngine?: boolean;
     engineSetup?: boolean;
 }
 
 /**
  * Decide whether the first-run Qwen engine download card should open.
- * Returns `false` when a shape engine (such as `strata-inkling` or `strata-hy4`) is already installed and usable,
- * so users who only installed a shape engine are not prompted to download the 490 MB Qwen engine.
+ * Returns `false` when an engine Control already knows is installed and usable, so users who already have one are
+ * not prompted to download the 490 MB Qwen engine.
  */
 export function engineNeededFromStatus(s: ControlStatusEngine | null | undefined): boolean | null {
     if (!s) return false;
     if (s.engineSetup) return null;
     if (s.anyUsableEngine === true) return false;
-    if ((s.shapeEngines ?? []).some(x => x?.usable === true)) return false;
-    if ((s.engine?.shapes ?? []).some(x => x?.usable === true)) return false;
     return !!s.engine && s.engine.usable === false;
 }
 

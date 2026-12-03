@@ -100,15 +100,14 @@ def add_parsers(sp, components_sp) -> list:
 
 
 class _EngineFamilies(tuple):
-    """The --family values of `strata components use | remove`: qwen, and the engine of a Qwen4 model shape as shape:<shape> (what the app
-    passes, strata_control/engine_library.py SHAPE_PREFIX). "deepseek" is accepted but not listed: engine_library answers it in plain words
-    (strata_control/retired.py)."""
+    """The --family values of `strata components use | remove`: qwen. "deepseek" is accepted but not listed: engine_library answers it in
+    plain words (strata_control/retired.py)."""
 
     def __contains__(self, value) -> bool:
         if tuple.__contains__(self, value):
             return True
-        from strata_control import engine_library, retired
-        return engine_library.shape_of_family(value) is not None or retired.is_name(value)
+        from strata_control import retired
+        return retired.is_name(value)
 
 
 _ENGINE_FAMILIES = _EngineFamilies(("qwen",))
@@ -188,11 +187,6 @@ def _line(name: str, result: dict) -> str:
         if status == "failed":
             return f"{name:<8}{before or 'none'}   NOT changed: {result.get('error')}"
         return f"{name:<8}{before or 'none installed (the Strata engine, which runs the Qwen models)'}   {result.get('note') or status}"
-    if result.get("shape"):                              # the engine of a model shape (strata_control/shape_engine.py)
-        from strata_control import shape_engine
-        if status == "failed":
-            return f"{shape_engine.WORDS['update_label']}  {result.get('installed_before') or '?'}   NOT changed: {result.get('error')}"
-        return f"{shape_engine.WORDS['update_label']}  {result.get('note') or status}"
     if result.get("component") == "control":
         if status == "updated":
             if not result.get('installed_before'):          # run from a source folder: no Control component was installed before (it used to print '?')
@@ -458,7 +452,7 @@ def _engines_command(a, ctx, machine: bool, fail) -> int:
             return 0
         print(f"Engines on this computer ({_gb(listing['total_bytes'])} in total)")
         for family in listing["families"]:
-            print(f"\n{family['title'] or family.get('shape') or family['family']}")      # a model shape's engine: its shape's name, as shape_engine.py names it here
+            print(f"\n{family['title'] or family['family']}")
             for e in family["engines"]:
                 tags = ["in use" if e["active"] else "", "newest" if e["newest"] else "", "local build, not signed" if e.get("local") else "",
                         "" if e["fits"] else "not for this computer"]

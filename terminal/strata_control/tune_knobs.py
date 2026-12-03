@@ -52,7 +52,6 @@ BOOL_FLAGS = frozenset({"--kv-grow", "--trim-stage-weights", "--no-host-worker",
                         "--expert-cache-per-layer", "--batch-mtp"})
 
 
-
 # --------------------------------------------------------------------------- the arms
 
 @dataclass(frozen=True)
@@ -324,7 +323,7 @@ def check_setting_parts(args: dict[str, Any], env: dict[str, str | None], ctx: C
             hit = "--prefill" not in args and "--prefill" not in _flags_of(ctx.base_args)
         elif test == "zero_or_small":
             n = _as_number(value)
-            hit = n is not None and str(value) != "auto" and n < 0.5 * float(ctx.facts.get("auto_slots") or 0 or 1)
+            hit = n is not None and str(value) != "auto" and n < 0.5 * float(ctx.facts.get("auto_slots") or 1)
         elif test == "mtp_extreme":
             n = _as_number(value)
             hit = n is not None and (n == 0 or n >= 4)
@@ -354,22 +353,6 @@ def keep_warnings(bound_problems: Sequence[str]) -> list[str]:
 
 def _flags_of(argv: Sequence[str]) -> set[str]:
     return {a for a in argv if isinstance(a, str) and a.startswith("--")}
-
-
-def answer_class(args: dict[str, Any], env: dict[str, str | None] | None = None,
-                 base_args: dict[str, Any] | None = None) -> tuple[str, list[str]]:
-    """The worst answer class among the settings that differ from the base, and which flags cause it."""
-    worst, fields = "exact", []
-    base_args = base_args or {}
-    for flag, value in args.items():
-        if base_args.get(flag) == value:
-            continue
-        cls = ANSWER_OF_FLAG.get(flag)
-        if cls:
-            fields.append(flag)
-            if ANSWER_ORDER.index(cls) > ANSWER_ORDER.index(worst):
-                worst = cls
-    return worst, fields
 
 
 def allowed(answer: str, ctx: Context) -> bool:
@@ -418,7 +401,6 @@ def plan_arms(ctx: Context, *, mode: str = "quick", history_bad: set[str] | None
     Order: the machine's classes in order (6.2), each class's arms in the table order. Quick keeps the first ones the
     time budget allows; thorough keeps all of them, flat knobs last."""
     classes = machine_classes(ctx)
-    base_flags = _flags_of(ctx.base_args)
     chosen: list[PlannedArm] = []
     skipped: list[dict[str, str]] = []
     seen: set[str] = set()

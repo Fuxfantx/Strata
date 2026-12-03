@@ -11,8 +11,7 @@ from pathlib import Path
 from unittest import mock
 
 from strata_control import autotune, tune_report
-from tests.tuning.stub_session import FakeClock, StubSession
-from tests.tuning.test_autotune import BASE, make_ctx, run_tuner, speed_with
+from tests.tuning.test_autotune import run_tuner, speed_with
 
 ROOT = Path(__file__).resolve().parents[2]
 

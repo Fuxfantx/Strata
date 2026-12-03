@@ -1,4 +1,9 @@
-"""Regression tests for zero-feature-loss L2 + L3 diet optimizations across tokenizer, serve, telemetry, Control updater, drafting, runtime log rotation, and packaging."""
+"""Regression tests for the L2 + L3 diet changes this branch carries: tokenizer caches, the server's prompt and piece
+caches, bounded monitor JSON, idle telemetry, the engine hard-link dedup and retention, the DFlash2 selector pack, the
+Control log rotation and the stale-partial sweep.  No GPU, no model, no download.
+
+    python -m unittest terminal.tests.terminal.test_diet_l2_l3 -v
+"""
 from __future__ import annotations
 
 import hashlib
@@ -12,11 +17,9 @@ from pathlib import Path
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT.parent / "tools" / "packaging"))
 sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(ROOT))
 
-import package_terminal as pt  # noqa: E402
 import strata_tokenizer as st  # noqa: E402
 from serve import server as srv, telemetry as tel  # noqa: E402
 from serve.frontend import ChatTemplate  # noqa: E402
@@ -42,7 +45,8 @@ class TokenizerAndServeDietTests(unittest.TestCase):
 
     def test_service_unload_clears_prompt_and_piece_caches(self):
         b2u = st.BYTE_TO_UNICODE
-        tok = st.Tokenizer([b2u[b] for b in range(256)] + ["<|im_start|>", "<|im_end|>", "<|endoftext|>"], [], [1] * 256 + [3, 3, 3])
+        tok = st.Tokenizer([b2u[b] for b in range(256)] + ["<|im_start|>", "<|im_end|>", "<|endoftext|>"], [],
+                           [1] * 256 + [3, 3, 3])
         tpl = ChatTemplate(ROOT / "serve" / "chat_template.jinja")
 
         class Unloadable(srv.MockEngine):
@@ -98,41 +102,46 @@ class TokenizerAndServeDietTests(unittest.TestCase):
             self.assertFalse(sampler._thread.is_alive())
 
 
-class ControlAndPackagingDietTests(unittest.TestCase):
+def _engine_folder(root: Path, ver: str, lib: bytes, *, corrupt: bool = False) -> Path:
+    """A minimal engine package: an entry point, a shared library, and its manifest."""
+    folder = root / "engine" / f"{ver}-windows-arm64-vulkan"
+    folder.mkdir(parents=True)
+    exe_bytes = f"EXE_{ver}".encode()
+    (folder / "strata-vk.exe").write_bytes(exe_bytes)
+    (folder / "strata-vk.exe").chmod(0o755)             # verify() wants an executable entry point on Linux and macOS
+    bad = bytearray(lib)
+    bad[0] ^= 0xFF
+    (folder / "vulkan-1.dll").write_bytes(bytes(bad) if corrupt else lib)
+    (folder / ec.MANIFEST).write_text(json.dumps({
+        "schema_version": 2, "id": "strata-engine", "name": "strata-engine",
+        "version": ver, "platform": "windows-arm64", "backend": "vulkan",
+        "archs": ["arm64"], "build_id": ver, "entrypoint": "strata-vk.exe",
+        "files": [
+            {"path": "strata-vk.exe", "sha256": hashlib.sha256(exe_bytes).hexdigest(), "bytes": len(exe_bytes)},
+            {"path": "vulkan-1.dll", "sha256": hashlib.sha256(lib).hexdigest(), "bytes": len(lib)},
+        ],
+        "signature": None,
+    }), encoding="utf-8")
+    return folder
+
+
+class ControlAndStorageDietTests(unittest.TestCase):
     def test_engine_hardlink_dedup_skips_corrupt_sources_and_passes_verify(self):
         with tempfile.TemporaryDirectory() as tmp:
             comp_root = Path(tmp) / "components"
-            e_corrupt = comp_root / "engine" / "0.1.68-windows-x86_64-cuda"
-            e_good = comp_root / "engine" / "0.1.69-windows-x86_64-cuda"
-            e_new = comp_root / "engine" / "0.1.70-windows-x86_64-cuda"
-            lib_bytes = b"SHARED_CUDA_LIB_" * 2048
-            lib_sha = hashlib.sha256(lib_bytes).hexdigest()
-            for folder, ver, corrupt in ((e_corrupt, "0.1.68", True), (e_good, "0.1.69", False), (e_new, "0.1.70", False)):
-                folder.mkdir(parents=True)
-                exe_bytes = f"EXE_{ver}".encode()
-                (folder / "strata.exe").write_bytes(exe_bytes)
-                (folder / "strata.exe").chmod(0o755)            # verify() wants an executable entry point on Linux and macOS
-                bad = bytearray(lib_bytes)
-                bad[0] ^= 0xFF
-                (folder / "cudart.dll").write_bytes(bytes(bad) if corrupt else lib_bytes)
-                (folder / "engine-component.json").write_text(json.dumps({
-                    "schema_version": 2, "id": "strata-engine", "name": "strata-engine",
-                    "version": ver, "platform": "windows-x86_64", "backend": "cuda",
-                    "archs": ["sm_86"], "build_id": ver, "entrypoint": "strata.exe",
-                    "files": [
-                        {"path": "strata.exe", "sha256": hashlib.sha256(exe_bytes).hexdigest(), "bytes": len(exe_bytes)},
-                        {"path": "cudart.dll", "sha256": lib_sha, "bytes": len(lib_bytes)},
-                    ],
-                    "signature": None,
-                }), encoding="utf-8")
+            lib_bytes = b"SHARED_VULKAN_LOADER_" * 2048
+            _engine_folder(comp_root, "0.1.68", lib_bytes, corrupt=True)
+            e_good = _engine_folder(comp_root, "0.1.69", lib_bytes)
+            e_new = _engine_folder(comp_root, "0.1.70", lib_bytes)
 
             saved = upd.dedupe_engine_files(ec.read_manifest(e_new), comp_root)
             self.assertEqual(saved, len(lib_bytes))
-            self.assertEqual((e_good / "cudart.dll").stat().st_ino, (e_new / "cudart.dll").stat().st_ino)
-            self.assertNotEqual((e_corrupt / "cudart.dll").stat().st_ino, (e_new / "cudart.dll").stat().st_ino)
+            self.assertEqual((e_good / "vulkan-1.dll").stat().st_ino, (e_new / "vulkan-1.dll").stat().st_ino)
+            self.assertNotEqual((comp_root / "engine" / "0.1.68-windows-arm64-vulkan" / "vulkan-1.dll").stat().st_ino,
+                                (e_new / "vulkan-1.dll").stat().st_ino)
             ec.verify(ec.read_manifest(e_new), full=True)
 
-    def test_dflash2_unlinks_intermediate_bf16_pack_only_on_non_sycl(self):
+    def test_dflash2_unlinks_intermediate_bf16_pack_only_when_the_engine_reads_the_smaller_one(self):
         with tempfile.TemporaryDirectory() as tmp:
             data = Path(tmp) / "data"
             bf16 = drafting.target_path(data)
@@ -145,14 +154,16 @@ class ControlAndPackagingDietTests(unittest.TestCase):
             with mock.patch.object(drafting, "PACK_BYTES_SELQ4", len(payload)), \
                  mock.patch.object(drafting, "CONVERTED_BYTES", len(payload)), \
                  mock.patch.object(drafting, "CONVERTED_SHA256", sha), \
+                 mock.patch.object(drafting, "engine_has_selector_q4", return_value=False):
+                drafting_fetch.convert_selector(data)
+                self.assertTrue(bf16.is_file())
+            with mock.patch.object(drafting, "PACK_BYTES_SELQ4", len(payload)), \
+                 mock.patch.object(drafting, "CONVERTED_BYTES", len(payload)), \
+                 mock.patch.object(drafting, "CONVERTED_SHA256", sha), \
                  mock.patch.object(drafting, "engine_has_selector_q4", return_value=True):
-                with mock.patch.object(drafting, "detect_hardware", return_value=("sycl", ["arc_a"])):
-                    drafting_fetch.convert_selector(data)
-                    self.assertTrue(bf16.is_file())
-                with mock.patch.object(drafting, "detect_hardware", return_value=("cuda", ["sm_120"])):
-                    drafting_fetch.convert_selector(data)
-                    self.assertFalse(bf16.exists())
-                    self.assertTrue(selq4.is_file())
+                drafting_fetch.convert_selector(data)
+                self.assertFalse(bf16.exists())
+                self.assertTrue(selq4.is_file())
 
     def test_runtime_rotates_logs_over_10_mib_and_sweep_cleans_stale_partials(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -175,69 +186,32 @@ class ControlAndPackagingDietTests(unittest.TestCase):
             self.assertFalse(stale.exists())
             self.assertTrue(fresh.exists())
 
-    def test_package_terminal_excludes_serve_tests_and_prunes_dead_stdlib(self):
-        ignored = pt.ignore(str(ROOT / "serve"), ["server.py", "test_server.py", "test_web_math.js", "fixtures", "mcp_fake_server.py", "chat_golden.json", "frontend.py"])
-        self.assertEqual(ignored, {"test_server.py", "test_web_math.js", "fixtures", "mcp_fake_server.py", "chat_golden.json"})
-
-        with tempfile.TemporaryDirectory() as tmp:
-            bundle = Path(tmp) / "bundle"
-            lib = bundle / "python" / "Lib"
-            for mod in ("idlelib", "turtledemo", "tkinter", "ensurepip", "urllib"):
-                (lib / mod).mkdir(parents=True)
-                (lib / mod / "__init__.py").write_text("# stub\n")
-            (bundle / "python" / "include").mkdir(parents=True)
-            (bundle / "python" / "include" / "Python.h").write_text("\n")
-            gone = pt.prune_python_stdlib(bundle, "windows-x86_64")
-            self.assertGreaterEqual(len(gone), 5)
-            self.assertTrue((lib / "urllib" / "__init__.py").is_file())
-            self.assertFalse((lib / "tkinter").exists())
-            self.assertFalse((bundle / "python" / "include").exists())
-
-    def test_prune_old_engines_keeps_active_plus_one_previous_per_backend_and_skips_in_use(self):
+    def test_prune_old_engines_keeps_active_plus_one_previous_and_skips_in_use(self):
         from strata_control import folder_use
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "components"
             eng = root / "engine"
+            lib = b"SHARED_VULKAN_LOADER_" * 32
             for ver in ("0.1.50", "0.1.51", "0.1.52", "0.1.53"):
-                folder = eng / f"{ver}-windows-x86_64-cuda"
-                folder.mkdir(parents=True)
-                data = f"bin-{ver}".encode()
-                (folder / "strata.exe").write_bytes(data)
-                manifest = {
-                    "schema_version": 2, "id": ec.COMPONENT_ID, "version": ver, "build_id": ver,
-                    "platform": "windows-x86_64", "backend": "cuda", "archs": ["sm_86"], "entrypoint": "strata.exe",
-                    "files": [{"path": "strata.exe", "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}],
-                }
-                (folder / ec.MANIFEST).write_text(json.dumps(manifest), encoding="utf-8")
-            hip_folder = eng / "0.1.48-windows-x86_64-hip"
-            hip_folder.mkdir(parents=True)
-            hip_data = b"hip-bin"
-            (hip_folder / "strata.exe").write_bytes(hip_data)
-            (hip_folder / ec.MANIFEST).write_text(json.dumps({
-                "schema_version": 2, "id": ec.COMPONENT_ID, "version": "0.1.48", "build_id": "0.1.48",
-                "platform": "windows-x86_64", "backend": "hip", "archs": ["gfx1100"], "entrypoint": "strata.exe",
-                "files": [{"path": "strata.exe", "bytes": len(hip_data), "sha256": hashlib.sha256(hip_data).hexdigest()}],
-            }), encoding="utf-8")
+                _engine_folder(root, ver, lib)
 
-            active = ec.read_manifest(eng / "0.1.53-windows-x86_64-cuda")
-            section = {"previous": "0.1.50-windows-x86_64-cuda"}
+            active = ec.read_manifest(eng / "0.1.53-windows-arm64-vulkan")
+            section = {"previous": "0.1.50-windows-arm64-vulkan"}
             # Hold 0.1.50 busy first: only 0.1.51 is pruned while 0.1.50 is in use
-            with mock.patch.object(folder_use, "in_use", side_effect=lambda p: Path(p).name == "0.1.50-windows-x86_64-cuda"):
+            with mock.patch.object(folder_use, "in_use", side_effect=lambda p: Path(p).name == "0.1.50-windows-arm64-vulkan"):
                 removed1 = upd.prune_old_engines(root, active=active, section=section)
-            self.assertEqual(removed1, ["0.1.51-windows-x86_64-cuda"])
-            self.assertTrue((eng / "0.1.50-windows-x86_64-cuda").is_dir())
-            self.assertTrue(hip_folder.is_dir(), "another GPU backend's engine is untouched")
+            self.assertEqual(removed1, ["0.1.51-windows-arm64-vulkan"])
+            self.assertTrue((eng / "0.1.50-windows-arm64-vulkan").is_dir())
 
             # Once 0.1.50 is idle, pruning removes 0.1.50 and updates section['previous'] to 0.1.52
             with mock.patch.object(folder_use, "in_use", return_value=False):
                 removed2 = upd.prune_old_engines(root, active=active, section=section)
-            self.assertEqual(removed2, ["0.1.50-windows-x86_64-cuda"])
-            self.assertEqual(section["previous"], "0.1.52-windows-x86_64-cuda")
+            self.assertEqual(removed2, ["0.1.50-windows-arm64-vulkan"])
+            self.assertEqual(section["previous"], "0.1.52-windows-arm64-vulkan")
             remaining = sorted(p.name for p in eng.iterdir() if p.is_dir())
             self.assertEqual(remaining, [
-                "0.1.48-windows-x86_64-hip",
-                "0.1.52-windows-x86_64-cuda",
-                "0.1.53-windows-x86_64-cuda",
+                "0.1.52-windows-arm64-vulkan",
+                "0.1.53-windows-arm64-vulkan",
             ])
 
 

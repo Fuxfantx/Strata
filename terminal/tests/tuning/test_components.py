@@ -17,7 +17,6 @@ would be too late.
 from __future__ import annotations
 
 import io
-import json
 import os
 import stat
 import sys
@@ -165,9 +164,14 @@ class TestCompatibility(StoreCase):
         self.assertTrue(C.backend_supported("sycl", "linux-x86_64")[0])
 
     def test_an_unknown_backend_is_refused(self):
-        ok, why = C.backend_supported("vulkan", "linux-x86_64")
+        ok, why = C.backend_supported("bogus", "linux-x86_64")
         self.assertFalse(ok)
         self.assertIn("unknown backend family", why)
+
+    def test_a_backend_on_an_unsupported_platform_is_refused(self):
+        ok, why = C.backend_supported("vulkan", "linux-x86_64")
+        self.assertFalse(ok)
+        self.assertIn("not a supported combination", why)
 
     def test_a_component_for_another_backend_is_refused(self):
         c = C.parse_manifest(manifest(backend="metal", platforms=["macos-arm64"]))
@@ -443,7 +447,6 @@ class TestInterruptedTransfer(StoreCase):
 
     def test_a_short_download_is_an_error_and_the_partial_is_kept(self):
         """The bytes are kept so a later attempt resumes rather than restarting."""
-        import urllib.request
         body = b"only part of it"
 
         class FakeResponse(io.BytesIO):

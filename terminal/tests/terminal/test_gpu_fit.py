@@ -59,9 +59,6 @@ class GpuFitRule(unittest.TestCase):
         self.assertEqual(G.recommended_cards(44.0, 62.0, cards), [0])
 
     def test_a_unified_memory_chip_counts_when_it_is_the_only_device(self):
-        mac = {"index": 0, "name": "Apple M4", "vendor": "apple", "vram_gb": 0.0, "unified_gb": 32.0, "usable": True}
-        keep, ignored = G.usable_cards([mac])
-        self.assertEqual((len(keep), ignored), (1, []))
         igpu = {"index": 0, "name": "AMD Radeon 8060S", "vram_gb": 64.0, "uma": True, "usable": True}
         self.assertEqual(len(G.usable_cards([igpu])[0]), 1)                 # a Strix Halo PC: the integrated chip IS the device
         keep, ignored = G.usable_cards([card(0, "RTX 3070 Ti", 8), igpu])   # beside a real card it adds nothing

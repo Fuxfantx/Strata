@@ -436,7 +436,8 @@ class AgentCorpusLayoutTests(unittest.TestCase):
     def test_doc_root_finds_parent_repo_docs_and_records_corpus(self):
         # In this repository checkout (terminal/tools/strata_bench.py), README.md and docs/ live at repo root (ROOT.parent)
         self.assertTrue((B.doc_root() / "README.md").is_file())
-        self.assertTrue((B.doc_root() / "docs").is_dir())
+        docs = [d for d in (B.doc_root() / "docs", B.doc_root() / "port" / "docs") if d.is_dir()]
+        self.assertTrue(docs, "no docs folder next to the repository README")
         suite = B.Suite("http://127.0.0.1:1", "", 32768, 1, False, log=lambda *a: None)
         files = suite.agent_files()
         self.assertEqual(len(files), B.AGENT_TURNS)

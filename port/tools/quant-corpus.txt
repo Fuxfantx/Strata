@@ -1,0 +1,29 @@
+English documentation
+
+The GGUF header is a little-endian structure: a magic number, a version, the tensor count, and the key/value count.
+Tensor information follows the metadata in the order the encoder wrote it, and each entry carries a name, a dimension
+count, the dimensions themselves, a type identifier, and an offset from the start of the data section. A loader must
+honour general.alignment, because the first tensor does not necessarily begin at the end of the header.
+
+    alignment = int(metadata.get("general.alignment", 32))
+    data_offset = (header_end + alignment - 1) // alignment * alignment
+    for name, dims, kind, offset in tensors:
+        start = data_offset + offset
+        print(name, dims, kind, start)
+
+Reading a tensor means seeking to start, then reading dims[0] times the row size for every row. A quantised row keeps
+its block scale next to its codes, so the reader never guesses a stride from the type name alone. The offset table is
+also the only reliable source of a tensor size, because the header does not store one: a tensor ends where the next
+one starts.
+
+Chinese prose
+
+量化的目标不是把每个权重都保存得更小，而是让模型在同样的提示下给出同样的选择。比较两次运行的结果时，先看最高概率的标记是否一致，再看前几个候选中重合了多少，最后才看数值误差。皮尔逊相关系数接近一、均方根误差远小于参考对数的标准差，才有资格讨论精度损失。一次只改变一个变量：张量布局、码本、缓存类型或者专家顺序。任何报告都要带上包文件的哈希、计划文件、提示的标记编号、语料编号和内存账本，否则无法复现。没有测量过的数字不要写成结论，无法判断的地方就写“未测量”。
+
+Tool-call traces
+
+{"tool": "read_file", "arguments": {"path": "port/docs/features/TASKS.md", "start_line": 20, "end_line": 27}}
+{"tool": "list_dir", "arguments": {"path": "port/probe", "pattern": "*.cpp"}}
+{"tool": "run_command", "arguments": {"argv": ["python", "port/tools/quant_quality.py", "reference.bin", "candidate.bin", "--vocab", "120832"], "timeout_s": 120}}
+{"tool": "search", "arguments": {"query": "hy4c-probe --from-file", "root": "port", "max_results": 10}}
+{"tool": "write_file", "arguments": {"path": "build/quant-runtime/run/report.md", "bytes": 4096}}

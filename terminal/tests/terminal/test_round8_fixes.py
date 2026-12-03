@@ -3,7 +3,6 @@
 import argparse
 import io
 import json
-import os
 import sys
 import tempfile
 import unittest
@@ -184,7 +183,7 @@ class SetupArguments(unittest.TestCase):
         # setup.py is a script; its two fetch sites must be guarded by the explicit --mtp off (N3: a 5.2 GB download happened anyway)
         text = (Path(__file__).resolve().parents[2] / "setup.py").read_text(encoding="utf-8")
         self.assertIn('if a.mtp == "off" and not (rt / "experts.bin").exists():', text)
-        self.assertIn('if use_mtp and a.mtp == "off" and not (mtp / "mtp-q2_0.gguf").exists():', text)
+        self.assertIn('if getattr(a, "drafter_auto", False) and not (rt / "experts.bin").exists()', text)
         self.assertIn('"use --data-dir on a bigger drive (strata launch --data-dir)" if CONTROL', text)       # N2: a launch option, not --models-dir
 
 
@@ -257,20 +256,6 @@ class EngineIsFreshEnough(unittest.TestCase):
             self.assertIsNone(r.stale_engine("0.1.47"))
             self.assertIsNone(r.stale_engine("source"))
 
-    def test_gyro_on_a_mac_needs_engine_0_1_47(self):
-        with Home():
-            r = Runner(S.LaunchSettings(family="gyro", model="Gyro-S", context=32768, vision="off"), catalog=catalog(HW_12))
-            with mock.patch.object(sys, "platform", "darwin"):
-                self.assertEqual(r.needed_engine(), (0, 1, 47))
-                self.assertIn("older than this model needs (0.1.47", r.stale_engine("0.1.45.3"))
-                self.assertIsNone(r.stale_engine("0.1.47"))
-            with mock.patch.object(sys, "platform", "linux"):
-                self.assertLess(r.needed_engine(), (0, 1, 47))               # CUDA, HIP and SYCL had the kernels earlier
-                self.assertIsNone(r.stale_engine("0.1.46"))
-            with mock.patch.object(sys, "platform", "darwin"):
-                q = Runner(S.LaunchSettings(family="qwen", model="IQ3_XXS", context=32768, vision="off"), catalog=catalog(HW_12))
-                self.assertLess(q.needed_engine(), (0, 1, 47))              # only Gyro is held to it
-
     def test_a_stale_engine_is_updated_or_said_never_ignored(self):
         with Home():
             r = runner_for()
@@ -341,9 +326,9 @@ class IdentityAndAdoption(unittest.TestCase):
                                        pack_name="gyro-gyro-s")
             self.assertEqual(problems, [], problems)
             self.assertEqual(cfg["args"][cfg["args"].index("--ple-gguf") + 1], cfg["args"][cfg["args"].index("--native") + 1])
-            _, refused = adopt.plan(family="nvfp4", model="NVFP4", model_dir=model_dir, data_dir=data, src=Path("."), context=8192, kv=None,
+            _, refused = adopt.plan(family="qwen36", model="Q4_K_XL", model_dir=model_dir, data_dir=data, src=Path("."), context=8192, kv=None,
                                     model_name="x", family_def={}, log=h.base / "x.log", backend=None)
-            self.assertTrue(refused[0].endswith("not for nvfp4"))                 # the caller adds the one full stop
+            self.assertTrue(refused[0].endswith("not for qwen36"))                 # the caller adds the one full stop
 
 
 class UpdateCheckNamesTheChoice(unittest.TestCase):

@@ -2,8 +2,8 @@
  * Multi-step streaming OpenAI-compatible tool-calling loop for Strata's Live Sidebar Visual Browser
  * when running standalone (without the external Agent Harness).
  *
- * Works seamlessly with local Strata engines (`Inkling-2-Mini`, `Qwen3.8-Flash-Next`, `Qwen3.6-35B-A3B`,
- * `Hy4-Flash`) and OpenAI-compatible remote model connections, emitting the exact NDJSON frames
+ * Works seamlessly with local Strata engines (`Qwen3.8-Flash-Next`, `Qwen3.6-35B-A3B`, `Ornith-1.5-35B-A3B`)
+ * and OpenAI-compatible remote model connections, emitting the exact NDJSON frames
  * (`start`, `status`, `reasoning`, `agent-tool`, `artifacts`, `deliverable`, `delta`, `stats`, `done`)
  * that `Chat.tsx` renders into the unified thought/work-log trace and right-hand preview panel.
  */

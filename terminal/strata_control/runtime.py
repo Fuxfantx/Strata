@@ -111,7 +111,7 @@ def _supported() -> None:
     POSIX uses an owner-private ``AF_UNIX`` socket. Windows uses a loopback-only TCP listener whose
     authority rests on the 256-bit control token plus a ``0700`` state directory, because the Python
     standard library cannot create a named pipe with a security descriptor; the difference is
-    recorded in ``owner_transport`` and in ``history/docs/work/IMPLEMENTATION_STATUS.md`` rather than being
+    recorded in ``owner_transport`` rather than being
     presented as equivalent. Anything else is refused.
     """
     if os.name == "nt" or (os.name == "posix" and hasattr(socket, "AF_UNIX")):
@@ -231,7 +231,6 @@ def active_managed_instances() -> list[dict]:
 
 def _paths(name: str) -> tuple[Path, Path, Path]:
     directory = runtime_dir()
-    digest = hashlib.sha256((str(directory) + "\0" + name).encode("utf-8")).hexdigest()[:16]
     # The address form is the transport's business: POSIX gets a private socket path (with the
     # short-path fallback for a long home directory), Windows gets its loopback placeholder, which
     # the listener replaces with the real port when it binds.
@@ -362,7 +361,7 @@ def _recover_stale(name: str, *, wait: float) -> bool:
         else:
             if child.get("phase") != "owned" or type(child.get("pid")) is not int or child["pid"] <= 0:
                 raise ProfileError("lost host child launch is unverified; inspect before recovery", 6)
-            deadline = time.monotonic() + min(45.0, max(5.0, wait))
+            deadline = time.monotonic() + min(45.0, max(0.0, wait))     # wait=0: check once, never sleep for it
             written = details.st_mtime
             while _child_present(child, written) and time.monotonic() < deadline:
                 time.sleep(0.1)
@@ -826,7 +825,7 @@ def stop(name: str, *, timeout: float = 330,
         raise ProfileError("expected instance ID must be 32 lowercase hex characters")
     params = {"expected_owner_id": expected_owner_id,
               "expected_instance_id": expected_instance_id}
-    lost = _stop_lost(name)
+    lost = _stop_lost(name, wait=min(20.0, timeout))   # `stop --timeout 2` must not spend 20 s on a dead host's record
     if lost is not None:
         return lost
     result = _rpc(name, "stop", timeout=timeout, params=params)
@@ -841,7 +840,7 @@ def stop(name: str, *, timeout: float = 330,
     return result
 
 
-def _stop_lost(name: str) -> dict | None:
+def _stop_lost(name: str, *, wait: float = 20.0) -> dict | None:
     """`stop` when there is no live owner host: the host was killed or crashed, so nobody can be asked to stop the
     server it started. End what it left behind - the recorded server and engine, each re-checked by PID, start time
     and command line - and clear the private state. None when an owner is running (the normal stop applies)."""
@@ -858,7 +857,7 @@ def _stop_lost(name: str) -> dict | None:
     outcome = procs.end_leftovers(profile=name)
     recovered = False
     if state is not None:
-        recovered = _recover_stale(name, wait=20)
+        recovered = _recover_stale(name, wait=wait)
     if state is None and not any(outcome[key] for key in ("ended", "stuck", "unverifiable")):
         return None                                   # nothing recorded: the normal "not managed or is stopped"
     stuck = bool(outcome["stuck"] or outcome["unverifiable"])
@@ -1391,7 +1390,7 @@ class Host:
                 # #5956: the stop phase's own worst case (the drain, then the kill and the reap: Host._stop_child) and, apart from it, what the last
                 # stop here took. last_teardown_s is informational: a fast stop says nothing about the next one, so no client may wait less than
                 # the limit. A restart's whole budget is teardown_limit_s + its startup wait, and on a failed load another
-                # teardown_limit_s + startup wait for the rollback (docs/MANAGEMENT_PROTOCOL.md).
+                # teardown_limit_s + startup wait for the rollback.
                 "teardown_limit_s": round(self.shutdown_timeout + STOP_KILL_GRACE + STOP_REAP_WAIT, 1),
                 "last_teardown_s": self.last_teardown_s,
                 "would_drain": False, "would_start": False}

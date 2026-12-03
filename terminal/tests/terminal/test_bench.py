@@ -160,7 +160,10 @@ class BenchTests(unittest.TestCase):
             with self.assertRaisesRegex(ProfileError, "exact benchmark run is not active"):
                 benchmarking.request_cancel("local", wrong)
             linked = self.root / "linked-run"
-            linked.symlink_to(output, target_is_directory=True)
+            try:
+                linked.symlink_to(output, target_is_directory=True)
+            except OSError as exc:                 # Windows without Developer Mode: the link can not be made at all
+                self.skipTest(f"symbolic links are not available here: {exc}")
             with self.assertRaisesRegex(ProfileError, "owner-only"):
                 benchmarking.request_cancel("local", linked)
             with mock.patch("strata_control.profiles.load", return_value=({"id": "local"}, "a" * 16)):

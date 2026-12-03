@@ -1,6 +1,6 @@
 """Real serving flow over a fake native engine with accurate partial-read DONE fields."""
 
-import threading, time, unittest
+import threading, time
 from unittest import mock
 from serve import test_parallel as tp
 

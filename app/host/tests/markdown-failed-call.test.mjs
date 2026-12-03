@@ -9,7 +9,7 @@ import { build } from 'esbuild';
 
 const root = resolve(import.meta.dirname, '..');
 const bundle = await build({
-  stdin: { contents: `import React from 'react'; import { renderToStaticMarkup } from 'react-dom/server'; import { Markdown, continuesParagraph, failedCall } from './src/components/Markdown.tsx'; export { continuesParagraph, failedCall }; export const html = text => renderToStaticMarkup(React.createElement(Markdown, { text }));`, resolveDir: root, loader: 'ts' },
+  stdin: { contents: `import React from 'react'; import { renderToStaticMarkup } from 'react-dom/server'; import { Markdown, continuesParagraph, failedCall } from './src/components/Markdown.tsx'; export { setTranslationLanguage } from './src/lib/i18n'; export { continuesParagraph, failedCall }; export const html = text => renderToStaticMarkup(React.createElement(Markdown, { text }));`, resolveDir: root, loader: 'ts' },
   bundle: true, write: false, platform: 'node', format: 'cjs', jsx: 'automatic', external: ['katex', 'katex/dist/katex.min.css'],
   plugins: [{ name: 'stub', setup(b) {
     b.onResolve({ filter: /^\.\/ui$/ }, () => ({ path: 'ui', namespace: 'test-stub' }));
@@ -18,7 +18,10 @@ const bundle = await build({
 });
 const mod = { exports: {} };
 new Function('require', 'module', 'exports', bundle.outputFiles[0].text)(createRequire(import.meta.url), mod, mod.exports);
-const { html, continuesParagraph, failedCall } = mod.exports;
+const { html, continuesParagraph, failedCall, setTranslationLanguage } = mod.exports;
+// Markdown is drawn in the page's language (it reads the store): this test asserts the English copy, so it pins the language instead of
+// depending on the language of the computer the suite runs on.
+await setTranslationLanguage('en');
 const count = (out, re) => (out.match(re) ?? []).length;
 const COLLAPSED = /<details class="md-failedcall"><summary>A tool call that could not run<\/summary><pre class="md-failedcall__raw">/g;
 

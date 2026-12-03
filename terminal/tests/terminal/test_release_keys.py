@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from strata_control import feed as feedmod, signing
+from strata_control import signing
 from tests.terminal import update_fixture as fx
 
 ROOT = Path(__file__).resolve().parents[2]

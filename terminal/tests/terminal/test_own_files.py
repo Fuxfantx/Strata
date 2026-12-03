@@ -252,7 +252,7 @@ class Folders(Base):
         (self.base / "empty" / "a" / "b").mkdir(parents=True)
         with self.assertRaises(ProfileError) as ctx:
             models.plan_import(str(self.base / "empty"))
-        self.assertIn("no GGUF files found", str(ctx.exception))
+        self.assertIn("no GGUF model files found", str(ctx.exception))
 
     def test_a_folder_name_with_spaces_and_a_second_drive_style_path(self):
         folder = self.gsq(self.base / "my models" / "Qwen 3.8 files", Q2, "Q2_0")

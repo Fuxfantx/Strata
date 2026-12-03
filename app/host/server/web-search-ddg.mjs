@@ -154,7 +154,6 @@ class Pacer {
   }
 }
 
-const REFUSED = Symbol('refused');
 const retryAfterMs = res => {
   const v = Number(res?.headers?.get?.('retry-after'));
   return Number.isFinite(v) && v > 0 ? Math.min(v * 1000, COOLDOWN_MAX_MS) : 0;

@@ -18,7 +18,9 @@ async function startHost(home) {
     const response = await fetch(base + path, { method, headers: body ? { 'Content-Type': 'application/json' } : undefined, body: body ? JSON.stringify(body) : undefined });
     return { status: response.status, data: await response.json() };
   };
-  for (let i = 0; i < 100; i++) { try { if ((await call('/api/skills')).status === 200) break; } catch { /* not up yet */ } await new Promise(r => setTimeout(r, 100)); }
+  let up = false;
+  for (let i = 0; i < 300; i++) { try { up = (await call('/api/skills')).status === 200; if (up) break; } catch { /* not up yet */ } await new Promise(r => setTimeout(r, 100)); }
+  assert.ok(up, 'the host became healthy');
   const stopped = new Promise(r => child.once('exit', r));
   return { call, stop: async () => { child.kill(); await stopped; } };
 }

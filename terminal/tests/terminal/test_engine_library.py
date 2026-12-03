@@ -1,12 +1,11 @@
 """Settings > Engine and `strata components engines | use | remove`: the engines installed on this computer, listed, switched and deleted.
 
-The same stub packages the updater tests use (real schema-2 packages, a real test start). Proves: an update keeps every older engine; the list shows
+The same stub packages the updater tests use (real schema-2 packages, a real test start). Proves: an update keeps the active engine and one previous one; the list shows
 size, the engine in use and the newest; a switch to an older engine and back to the newest holds across a fresh read (a restart); the newest is
 selected without a pin; the engine in use and an engine a program uses cannot be deleted; a running model stops a switch with one plain answer;
 a package this computer cannot run is shown with its reason and cannot be switched to; a DeepSeek engine folder of Strata 0.2.13 is neither listed nor
 touched, and the deepseek family is answered in plain words (strata_control/retired.py)."""
 import json
-import os
 import shutil
 import unittest
 from unittest import mock

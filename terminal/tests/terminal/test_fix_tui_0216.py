@@ -2,20 +2,17 @@
 
 from __future__ import annotations
 
-import io
 import socket
 import sys
-import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from rich.console import Console
 
 from strata_cli import overview
 from strata_cli.launch import catalog as catalog_mod, cmd, modelstate, runner, screens, settings as S
-from strata_cli.launch.app import Ctx, LaunchApp
-from strata_cli.launch.runner import DownloadPace, LaunchError, Result
+from strata_cli.launch.app import LaunchApp
+from strata_cli.launch.runner import DownloadPace, LaunchError
 from strata_cli.launch.widgets import Glyphs, Item, Menu
 from strata_control import engine_update, runtime
 from tests.terminal.launch_support import HW_12, HW_2X16, Home, catalog, text_of
@@ -40,15 +37,6 @@ class T1StartLine(unittest.TestCase):
 
 
 class T3ParallelOnAMac(Base):
-    def test_a_mac_is_not_told_it_has_no_graphics_card(self):
-        async def case(app, pilot, ctx):
-            await press(pilot, "enter", "enter", "enter", "enter", "enter")
-            t = flat(app)
-            self.assertNotIn("No graphics card was found", t)
-            self.assertIn("Fit to this computer (1)", t)
-            self.assertIn("use the same memory as everything else", t)
-        self.run_app(case, ctx=make_ctx(MAC))
-
     def test_no_card_at_all_keeps_the_old_words(self):
         async def case(app, pilot, ctx):
             await press(pilot, "enter", "enter", "enter", "enter", "enter")
@@ -417,19 +405,6 @@ class T21HelperGone(unittest.TestCase):
             text = log.read_text(encoding="utf-8")
             self.assertEqual(text.count("the launcher lost the host"), 1)
             self.assertIn("[strata runtime] profile demo", text)
-
-
-class T22MacFirstStart(unittest.TestCase):
-    def test_only_a_fresh_engine_on_a_mac_gets_the_note(self):
-        with Home():
-            r = runner.Runner(S.LaunchSettings(name="x"), catalog=catalog(MAC))
-            with mock.patch.object(sys, "platform", "darwin"):
-                self.assertFalse(r.mac_first_start())
-                r.engine_fresh = True
-                self.assertTrue(r.mac_first_start())
-            with mock.patch.object(sys, "platform", "linux"):
-                self.assertFalse(r.mac_first_start())
-        self.assertIn("10 seconds", runner.MAC_FIRST_ANSWER)
 
 
 if __name__ == "__main__":

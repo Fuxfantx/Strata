@@ -126,11 +126,13 @@ async function setup(t, beatMs) {
     await worker.close(); cleanup(home);
   });
   const base = `http://127.0.0.1:${port}`;
-  for (let i = 0; i < 100; i++) {
-    try { if ((await fetch(`${base}/api/health`)).ok) break; } catch { /* not up yet */ }
+  let up = false;
+  for (let i = 0; i < 300; i++) {                   // 30 s: the full suite starts many hosts at once
+    try { up = (await fetch(`${base}/api/health`)).ok; if (up) break; } catch { /* not up yet */ }
     if (child.exitCode !== null) throw new Error(`the host exited: ${log.slice(-500)}`);
     await sleep(100);
   }
+  assert.ok(up, `the host did not become healthy: ${log.slice(-500)}`);
   const saved = await fetch(`${base}/api/model-providers`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ kind: 'custom', name: 'Scripted API', baseUrl: worker.url, protocol: 'openai-chat', apiKey: 'sk-host-test-0123456789', models: [{ id: 'cloud-model', name: 'Cloud model', contextMax: 64000 }] }) });
   assert.equal(saved.status, 200);
   const connectionId = (await saved.json()).connections[0].id;

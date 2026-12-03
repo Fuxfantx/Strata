@@ -191,7 +191,6 @@ def build_rows(engine_help: str | None, base_args: list[Any], tuned_args: list[A
             t = t if t is not None else d
         else:
             t = t if t is not None else ""
-        shown = lambda v: "on" if v == "" and not is_env and name in (base if v is d else tuned) else v     # noqa: E731
         y = ("on" if extra[name] == "" else extra[name]) if name in extra else ""
         # #5136: the engine reads environment settings that its --help does not list, so a name with no row here is not a typing
         # mistake, and its default is not known (the run config's value is shown when it has one).  Only a flag is checked.
@@ -220,16 +219,6 @@ def check_name(name: str, engine_flags: list[str] | None) -> str | None:
     return (f"This engine does not list {name}. " + (f"Did you mean {near}? " if near else "")
             + "It is kept as you typed it; a newer engine may know it, and this one may refuse to start with it.")
 
-
-def flag_list(engine: str | Path | None) -> list[str] | None:
-    """The engine's flags (the tuner's own read), or None when no engine can be run here."""
-    if not engine:
-        return None
-    try:
-        from strata_control import tune_knobs, tuning
-        return tuning.engine_flag_inventory(Path(engine), wanted=tuning.dimension_flags() | tune_knobs.arm_flags())
-    except Exception:                                        # noqa: BLE001
-        return None
 
 def engine_help_text(engine: str | Path | None) -> str | None:
     if not engine:

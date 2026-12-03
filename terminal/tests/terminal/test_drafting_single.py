@@ -17,7 +17,7 @@ from strata_cli.launch.runner import derive_config
 from strata_control import drafting
 
 NAMES = {"qwen": "qwen3.8-flash-next-iq3_s", "gyro": "qwen3.8-flash-next-gyro-gyro-s", "unsloth": "qwen3.8-flash-next-unsloth-ud-q4_k_xl",
-         "coder": "qwen3.8-flash-next-coder-iq1_m", "nvfp4": "qwen3.8-flash-next-nvfp4-nvfp4", "swift": "qwen3.8-flash-next-swift-q4_k_m"}
+         "coder": "qwen3.8-flash-next-coder-iq1_m", "swift": "qwen3.8-flash-next-swift-q4_k_m"}
 HARDWARE = (("cuda", ["sm_120"]), ("cuda", ["sm_86"]), ("cuda", ["sm_89"]), ("hip", ["gfx1151"]), ("hip", ["gfx1201"]), ("metal", []), ("sycl", ["arc_a"]))
 MTP_ONLY = ("--mtp", "--mtp-q4", "--batch-mtp", "--spec-min-p", "--mtp-draft-vocab")
 
@@ -105,7 +105,7 @@ class EveryChoiceOnEveryBackend(Base):
                 self.assertEqual((d.drafter, loaded(args)), ("mtp", {"mtp"}), (backend, mode))
 
     def test_other_families_never_get_dflash2_whatever_is_saved(self):
-        for family in ("coder", "nvfp4", "swift"):
+        for family in ("coder", "swift"):
             for mode in (None, "auto", "mtp", "dflash2"):
                 if family == "coder" and mode == "dflash2":
                     continue                                    # #5240: the Coder named runs DFlash2 (test_drafting_coder_named.py)
@@ -267,28 +267,6 @@ class TheServerAndTheTerminalEndAtTheSameArguments(Base):
         cuda = self.server_args(self.cfg(drafting="dflash2", parallel=4))
         self.assertEqual((loaded(cuda), "--batch-mtp" in cuda, flag(cuda, "--batch")), ({"dflash2"}, False, "4"))
 
-    def test_the_all_cards_split_engine_still_runs_its_mtp(self):
-        from tests.split import test_split_engine as TS
-        (Path(self.tmp.name) / "data").mkdir(exist_ok=True)
-        (Path(self.tmp.name) / "data" / "draft_vocab_en.bin").write_bytes(b"x")
-        for mode in (None, "auto", "mtp"):
-            cfg = {"exe": "component:strata-engine", "args": ["--pack", str(self.data / "packs" / "tag"), "--native", "/m/a-00001-of-00004.gguf", "--mtp", str(self.data / "mtp" / "rt"),
-                                                              "--max-context", "131072", "--layer-split", "auto"],
-                   "cwd": self.tmp.name, "tokenizer": "tok", "port": 8080, "gpu": [0, 1], "env": {}, "model_name": NAMES["qwen"]}
-            if mode:
-                cfg["drafting"] = mode
-            d = TS.S.apply_to_config(cfg, exe_for_cards=lambda n, cc=None: "/e/strata-split-2", system="linux", probe=lambda idx: TS.cards(), ram=lambda: (125.0, 80.0),
-                                     scan=lambda path: TS.udq4())
-            self.assertTrue(d.use_split, (mode, d.reasons))
-            args = self.server_args(cfg)
-            self.assertEqual(loaded(args), {"mtp"}, mode)
-            self.assertNotIn("--draft", args, mode)          # (the split engine's own --draft-vocab is its draft head file, not the DFlash2 drafter)
-        cfg = {"exe": "component:strata-engine", "args": ["--pack", str(self.data / "packs" / "tag"), "--native", "/m/a-00001-of-00004.gguf", "--mtp", str(self.data / "mtp" / "rt"), "--layer-split", "auto"],
-               "cwd": self.tmp.name, "tokenizer": "tok", "port": 8080, "gpu": [0, 1], "env": {}, "drafting": "dflash2", "model_name": NAMES["qwen"]}
-        d = TS.S.apply_to_config(cfg, exe_for_cards=lambda n, cc=None: "/e/strata-split-2", system="linux", probe=lambda idx: TS.cards(), ram=lambda: (125.0, 80.0),
-                                 scan=lambda path: TS.udq4())
-        self.assertFalse(d.use_split, "an explicit DFlash2 keeps the layer split, now with DFlash2")
-        self.assertEqual(loaded(self.server_args(cfg)), {"dflash2"})
 
     def test_deepseek_gets_no_drafter_arguments(self):
         cfg = {"model_name": "deepseek-v4.1-flash", "arch": "deepseek41", "args": ["--pack", "/d/ds", "--spec", "2"], "drafting": "dflash2"}

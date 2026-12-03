@@ -140,20 +140,6 @@ def parent_of(pid: int) -> int | None:
     return None
 
 
-def exe_path(pid: int) -> str | None:
-    if sys.platform.startswith("linux"):
-        try:
-            return os.readlink(f"/proc/{pid}/exe")
-        except OSError:
-            return None
-    if psutil is not None:
-        try:
-            return psutil.Process(pid).exe() or None
-        except (psutil.Error, OSError):
-            return None
-    return None
-
-
 def same_file(a: str | None, b: str | None) -> bool:
     if not a or not b:
         return False

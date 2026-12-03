@@ -3,6 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { build, transform } from 'esbuild';
 
 const src = name => readFileSync(new URL(`../src/${name}`, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
@@ -13,7 +14,7 @@ const load = async name => {
 const { recentChats, recentChatDescription } = await load('lib/recent-chats.ts');
 const { repairSession } = await load('lib/session-repair.ts');
 // format.ts reads the language through ./i18n (the catalogs): bundled here with a one-line stand-in for it
-const formatBundle = await build({ entryPoints: [new URL('../src/lib/format.ts', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')], bundle: true, write: false, format: 'esm', platform: 'node', plugins: [{ name: 'i18n-stub', setup(b) {
+const formatBundle = await build({ entryPoints: [fileURLToPath(new URL('../src/lib/format.ts', import.meta.url))], bundle: true, write: false, format: 'esm', platform: 'node', plugins: [{ name: 'i18n-stub', setup(b) {
   b.onResolve({ filter: /^\.\/i18n$/ }, () => ({ path: 'i18n', namespace: 'stub' }));
   b.onLoad({ filter: /.*/, namespace: 'stub' }, () => ({ contents: 'export const tr = s => s; export const localeTag = () => "en"; export const currentLanguage = () => "en";', loader: 'js' }));
 } }] });

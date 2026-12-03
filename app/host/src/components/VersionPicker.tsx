@@ -3,8 +3,7 @@ import { tr } from '../lib/i18n';
 import { Icon } from './ui';
 import { FloatingMenu } from './FloatingMenu';
 import { cx } from '../lib/format';
-import { versionNote, isInklingPrimary, orderInklingSizes, orderHy4Sizes, orderQwen36Sizes, type CatalogVersion } from '../lib/native-catalog';
-import { nvfp4Version } from '../lib/native-names';
+import type { CatalogVersion } from '../lib/native-catalog';
 import { fitOn, recommendedVersions, versionFit, versionGroups, type CacheChoice, type FitHardware, type PcPick } from '../lib/native-fit';
 
 /** The name a version goes by in the list: the quantization, with the maker only where the quantization alone would be ambiguous. */
@@ -13,33 +12,21 @@ export function versionName(v: CatalogVersion): string {
   switch (v.sourceFamily) {
     case 'swift': return `Swift ${v.model}`;
     case 'unsloth': return `Unsloth ${v.model}`;
-    case 'nvfp4': return tr(nvfp4Version(v.model)?.name ?? v.model);
     case 'coder': return `Coder ${v.model}`;
     case 'ornith': return `Ornith ${v.model}`;
-    case 'inkling-2-mini': return /^GSQ-RCO-/i.test(v.model) ? `GSQ-RCO ${v.model.replace(/^GSQ-RCO-/i, '')}` : v.model;
     default: return v.model;
   }
 }
 
 /** Who made a version (Details only): the family name of the quantization, a proper name in every language. */
-const MAKERS: Record<string, string> = { qwen: 'GSQ-RCO', coder: 'GSQ-RCO', swift: 'Swift', unsloth: 'Unsloth', gyro: 'Gyro', nvfp4: 'NVFP4', qwen36: 'Unsloth', ornith: 'Ornith AI' };
-const makerOf = (v: CatalogVersion): string | undefined => v.custom ? 'Local files' : (v.sourceFamily === 'inkling-2-mini' ? (/^UD-/i.test(v.model) ? 'Unsloth GGUF' : /^GSQ-RCO-/i.test(v.model) ? 'GSQ-RCO GGUF' : 'Strata') : MAKERS[v.sourceFamily]);
+const MAKERS: Record<string, string> = { qwen: 'GSQ-RCO', coder: 'GSQ-RCO', swift: 'Swift', unsloth: 'Unsloth', gyro: 'Gyro', qwen36: 'Unsloth', ornith: 'Ornith AI' };
+const makerOf = (v: CatalogVersion): string | undefined => v.custom ? 'Local files' : MAKERS[v.sourceFamily];
 
 const gb = (n: number) => `${Number.isInteger(n) ? n : n.toFixed(1)} GB`;
 const whole = (n: number) => `${Math.round(n)} GB`;
 function plainVersionHint(v: CatalogVersion): string {
-  const note = versionNote(v.model);
-  if (note) return note;
   if (v.custom) return 'Local files';
   const m = v.model.toUpperCase();
-  if (v.sourceFamily === 'inkling-2-mini' && /^UD-/i.test(m)) return 'Unsloth GGUF · High accuracy';
-  if (v.sourceFamily === 'inkling-2-mini' && /^GSQ-RCO-/i.test(m)) return 'GSQ-RCO GGUF · Balanced speed & quality';
-  if (/^SQ-128\b/.test(m)) return 'Closest to full model';
-  if (/^SQ-96\b/.test(m)) return 'Balanced quality & memory';
-  if (/^SQ-64\b/.test(m)) return 'Smaller memory footprint';
-  if (/^SQ-20\b/.test(m)) return 'Highest quality pack';
-  if (/^SQ-15\b/.test(m)) return 'Balanced quality & speed';
-  if (/^SQ-10\b/.test(m)) return 'Compact & fast pack';
   if (/^(IQ1|IQ2|Q2_)/.test(m)) return 'Compact · fastest';
   if (/^(IQ3|Q3_|GSQ-RCO-IQ3)/.test(m)) return 'Balanced speed & quality';
   if (/^(IQ4|Q4_|UD-Q4)/.test(m)) return 'High accuracy';
@@ -83,25 +70,7 @@ export function VersionPicker({ versions, selectedId, hardware, onSelect, onOwnG
   const rows = recommendedVersions(versions, pick);
   const apart = new Set(showRecommended ? [] : rows.map(x => x.v.id));
   const recommendedIds = rows.map(x => x.v.id);
-  // Inkling-2-Mini: SQ-20 first, GSQ-RCO IQ3_S second, UD-Q4_K_XL third at the top; SQ-15, SQ-10 and any custom/legacy builds folded under More versions.
-  const inklingList = versions.length > 0 && versions.every(v => v.sourceFamily === 'inkling-2-mini')
-    ? orderInklingSizes(versions.filter(v => !apart.has(v.id)).map(v => ({ ...v, installed: v.installed || !!downloaded?.has(v.id) })))
-    : null;
-  const hy4List = versions.length > 0 && versions.every(v => v.sourceFamily === 'hy4-flash')
-    ? orderHy4Sizes(versions.filter(v => !apart.has(v.id)))
-    : null;
-  const qwen36List = versions.length > 0 && versions.every(v => v.sourceFamily === 'qwen36' || v.sourceFamily === 'ornith')
-    ? orderQwen36Sizes(versions.filter(v => !apart.has(v.id)))
-    : null;
-  const { top, more } = inklingList
-    ? (showRecommended
-        ? { top: inklingList.filter(v => !v.custom && isInklingPrimary(v.model)) as CatalogVersion[], more: inklingList.filter(v => v.custom || !isInklingPrimary(v.model)) as CatalogVersion[] }
-        : { top: inklingList as CatalogVersion[], more: [] as CatalogVersion[] })
-    : hy4List
-      ? { top: hy4List as CatalogVersion[], more: [] as CatalogVersion[] }
-      : qwen36List
-        ? { top: qwen36List as CatalogVersion[], more: [] as CatalogVersion[] }
-        : versionGroups(versions, apart, downloaded, recommendedIds);
+  const { top, more } = versionGroups(versions, apart, downloaded, recommendedIds);
   const shown = selected && !apart.has(selected.id) ? selected : undefined;
   // The folded part opens by itself when it holds the chosen version or when there is nothing above it.
   const [moreOpen, setMoreOpen] = useState(false);
@@ -117,7 +86,6 @@ export function VersionPicker({ versions, selectedId, hardware, onSelect, onOwnG
     const onDisk = !have && !v.custom && v.files_on_disk === true;
     const state = versionFit(v, hardware, cache);
     const technical = [makerOf(v), need(v, true), v.credit ? tr(v.credit) : ''].filter(Boolean).join(' · ');
-    const note = versionNote(v.model);
     const hint = plainVersionHint(v);
     const sizeText = have || v.custom
       ? gb(v.download_gb)
@@ -130,9 +98,10 @@ export function VersionPicker({ versions, selectedId, hardware, onSelect, onOwnG
         <span className="version-row__title"><strong>{versionName(v)}</strong>{tr(have || onDisk || v.offered === false || v.custom ? <span className="version-row__tags">{tr(v.custom ? <span className="version-tag version-tag--custom">{tr("Custom")}</span> : null)}{tr(have ? <span className="version-tag version-tag--have">{tr("Downloaded")}</span> : null)}{tr(onDisk ? <span className="version-tag version-tag--have">{tr("On disk")}</span> : null)}{tr(v.offered === false ? <span className="version-tag">{tr("No longer offered")}</span> : null)}{tr(have && v.update_available ? <span className="version-tag">{tr("Update available")}</span> : null)}</span> : null)}</span>
         {tr(!details && hint ? <span className="version-row__hint">{tr(hint)}</span> : null)}
         {tr(state === 'ssd' ? <span className="version-row__fit" data-fit={state}>{tr('may run slower')}</span> : null)}
-        {tr(details ? <span className="version-row__tech">{technical}{tr(note ? <><br/>{note}</> : null)}</span> : null)}
+        {tr(details ? <span className="version-row__tech">{technical}</span> : null)}
       </span>
-      <span className="version-row__size">{sizeText}</span>
+      {/* an imported pack has nothing of ours to download, so it has no download size to state */}
+      {!v.import_only ? <span className="version-row__size">{sizeText}</span> : null}
     </button>;
   };
   // The open menu opens on the chosen version, not at the top of a long list.

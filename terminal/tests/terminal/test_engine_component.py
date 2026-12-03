@@ -8,7 +8,6 @@ import json
 import os
 import socket
 import subprocess
-import sys
 import tempfile
 import unittest
 import urllib.request
@@ -24,7 +23,9 @@ NO_HIP = HERE == "linux-aarch64"      # the DGX Spark: CUDA only
 #: the PC these throwaway packages are written for. A CUDA or HIP package is only ever considered on a PC
 #: that takes that family, and a Mac takes Metal: the resolver drops a package for another platform before
 #: the rule a test is about is reached, so on a Mac the tests speak about a Linux PC instead of this one.
-PC = "linux-x86_64" if HERE == "macos-arm64" else HERE
+PC = {"macos-arm64": "linux-x86_64", "windows-arm64": "windows-x86_64"}.get(HERE, HERE)
+# (windows-arm64 is this branch's Vulkan-only target: a CUDA/HIP package is written for windows-x86_64 here so
+# the resolver rules can still be exercised; speak_about_pc() points the status probe at that platform)
 EXE = "strata.exe" if WINDOWS else "strata"
 
 
@@ -144,7 +145,7 @@ class Resolution(unittest.TestCase):
             self.skipTest("metal is supported here")
         make_package(self.root, backend="metal")                 # metal is macOS arm64 only
         with self.assertRaises(ec.EngineMissing) as caught:
-            ec.resolve(self.root, backend="metal", target=HERE)
+            ec.resolve(self.root, backend="metal", target=PC)
         self.assertIn("not a supported combination", str(caught.exception))
 
     def test_runtime_too_old_is_refused(self):
@@ -253,8 +254,10 @@ class Where(unittest.TestCase):
 
     def test_backend_override_is_validated(self):
         self.assertEqual(ec.detect_backend({"STRATA_ENGINE_BACKEND": "HIP"}), ("hip", "environment"))
+        # Vulkan is this branch's own backend; Metal is not built for this PC
+        self.assertEqual(ec.detect_backend({"STRATA_ENGINE_BACKEND": "vulkan"}), ("vulkan", "environment"))
         with self.assertRaises(ec.ComponentProblem):
-            ec.detect_backend({"STRATA_ENGINE_BACKEND": "vulkan"})
+            ec.detect_backend({"STRATA_ENGINE_BACKEND": "no-such-backend"})
 
     def test_detection_runs_only_read_only_tools(self):
         calls = []
@@ -269,86 +272,6 @@ class Where(unittest.TestCase):
         self.assertEqual(calls, ["nvidia-smi"])
 
 
-class WindowsAmd(unittest.TestCase):
-    """Windows PCs with an AMD card and no HIP SDK / nvidia-smi: the display adapters decide the engine."""
-    def setUp(self):
-        speak_about_pc(self)
-
-
-    OWNER_PC = [{"vendor": "10de", "device": 0x2F04, "name": "NVIDIA GeForce RTX 5070", "vram_gb": 12.0},
-                {"vendor": "1002", "device": 0x164E, "name": "AMD Radeon(TM) Graphics", "vram_gb": 0.5}]
-    TESTER_A = [{"vendor": "1002", "device": 0x7550, "name": "AMD Radeon RX 9070 XT", "vram_gb": 16.0}]
-    RYZEN_IGPU_AND_CARD = [{"vendor": "1002", "device": 0x164E, "name": "AMD Radeon(TM) Graphics", "vram_gb": 0.5},
-                           {"vendor": "1002", "device": 0x744C, "name": "AMD Radeon RX 7900 XTX", "vram_gb": 24.0}]
-    IGPU_ONLY = [{"vendor": "1002", "device": 0x164E, "name": "AMD Radeon(TM) Graphics", "vram_gb": 0.5}]
-    RADEON_780M_ONLY = [{"vendor": "1002", "device": 0x15BF, "name": "AMD Radeon 780M Graphics", "vram_gb": 0.5}]
-    STRIX_POINT_ONLY = [{"vendor": "1002", "device": 0x150E, "name": "AMD Radeon 890M Graphics", "vram_gb": 0.5}]
-    RADEON_780M_AND_CARD = [{"vendor": "1002", "device": 0x15BF, "name": "AMD Radeon 780M Graphics", "vram_gb": 0.5},
-                            {"vendor": "1002", "device": 0x744C, "name": "AMD Radeon RX 7900 XTX", "vram_gb": 24.0}]
-
-    def test_a_removed_nvidia_card_left_in_the_registry_does_not_win(self):      # #3892
-        old = {"vendor": "10de", "device": 0x2684, "name": "NVIDIA GeForce RTX 4090", "vram_gb": 24.0}
-        new = self.TESTER_A[0]
-        with mock.patch.object(ec, "_windows_display_adapters_registry", return_value=[old, new]),                 mock.patch.object(ec, "_windows_adapters_cim", return_value=[dict(new)]):
-            self.assertEqual(ec._windows_vendor_backend(), "hip")
-        with mock.patch.object(ec, "_windows_display_adapters_registry", return_value=[old, new]),                 mock.patch.object(ec, "_windows_adapters_cim", return_value=[dict(old), dict(new)]):
-            self.assertEqual(ec._windows_vendor_backend(), "cuda")                  # both really there: NVIDIA first, as before
-        with mock.patch.object(ec, "_windows_display_adapters_registry", return_value=[old, new]),                 mock.patch.object(ec, "_windows_adapters_cim", return_value=[]):
-            self.assertEqual(ec._windows_vendor_backend(), "cuda")                  # Windows could not say: nothing is dropped
-
-    def test_nvidia_wins_and_an_integrated_radeon_is_not_a_card(self):
-        self.assertEqual(ec._windows_vendor_backend(self.OWNER_PC), "cuda")
-        self.assertEqual(ec.windows_amd_cards(self.OWNER_PC), [])
-
-    def test_an_amd_card_is_hip(self):
-        self.assertEqual(ec._windows_vendor_backend(self.TESTER_A), "hip")
-        self.assertEqual([c["arch"] for c in ec.windows_amd_cards(self.TESTER_A)], ["gfx1201"])
-
-    def test_a_card_beside_an_integrated_radeon_counts_only_the_card(self):
-        self.assertEqual(ec._windows_vendor_backend(self.RYZEN_IGPU_AND_CARD), "hip")
-        self.assertEqual([c["arch"] for c in ec.windows_amd_cards(self.RYZEN_IGPU_AND_CARD)], ["gfx1100"])
-
-    def test_an_integrated_radeon_alone_is_no_gpu_for_the_engine(self):
-        self.assertIsNone(ec._windows_vendor_backend(self.IGPU_ONLY))
-        self.assertIsNone(ec._windows_vendor_backend([]))
-
-    def test_first_class_uma_igpus_780m_and_strix_point_are_hip_and_discrete_still_wins(self):
-        self.assertEqual(ec._windows_vendor_backend(self.RADEON_780M_ONLY), "hip")
-        self.assertEqual([c["arch"] for c in ec.windows_amd_cards(self.RADEON_780M_ONLY)], ["gfx1103"])
-        self.assertEqual(ec._windows_vendor_backend(self.STRIX_POINT_ONLY), "hip")
-        self.assertEqual([c["arch"] for c in ec.windows_amd_cards(self.STRIX_POINT_ONLY)], ["gfx1150"])
-        self.assertEqual([c["arch"] for c in ec.windows_amd_cards(self.RADEON_780M_AND_CARD)], ["gfx1100"])
-
-    def test_an_unknown_id_with_its_own_memory_is_a_card_without_an_arch(self):
-        cards = ec.windows_amd_cards([{"vendor": "1002", "device": 0x9999, "name": "AMD Radeon RX Future", "vram_gb": 20.0}])
-        self.assertEqual(cards, [{"arch": "", "name": "AMD Radeon RX Future", "device": 0x9999}])
-
-    def test_detect_backend_on_windows_uses_the_adapters_when_no_tool_answers(self):
-        with mock.patch.object(ec.shutil, "which", lambda name: None), mock.patch.object(ec.os, "name", "nt"),                 mock.patch.object(ec, "host_platform", return_value="windows-x86_64"),                 mock.patch.object(ec, "windows_display_adapters", return_value=self.TESTER_A):
-            self.assertEqual(ec.detect_backend({}), ("hip", "display adapters"))
-
-    def test_the_rx6600_is_an_rx6000_card(self):
-        """#5174: an RX 6600 / 6600 XT / 6650 XT (Navi 23, gfx1032) is known by its Windows device id and its name, belongs to the RX 6000 family,
-        and the Linux RX 6000 package is built for it."""
-        for did in (0x73FF, 0x73EF, 0x73E3):
-            self.assertEqual(ec.WIN_AMD_DEVICE_ARCH[did], "gfx1032")
-        self.assertEqual(ec.gfx_from_name("AMD Radeon RX 6600 XT"), "gfx1032")
-        self.assertEqual(ec.hip_family("gfx1032"), "RX 6000")
-        script = (Path(__file__).resolve().parents[2].parent / "tools" / "packaging" / "build_hip_linux.sh").read_text(encoding="utf-8")
-        self.assertIn("rx6000) ARCHS=${ARCHS:-gfx1030;gfx1031;gfx1032}", script)
-
-    def test_the_arch_table_is_the_one_setup_uses(self):
-        sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-        import setup as strata_setup
-        self.assertEqual({k: v for k, v in strata_setup._WIN_AMD_DID.items() if k not in strata_setup.AMD_IGPU_PCI},
-                         ec.WIN_AMD_DEVICE_ARCH)
-        self.assertEqual({k: v for k, v in strata_setup.AMD_IGPU_PCI.items() if v in ("gfx1151", "gfx1150", "gfx1103")}, ec.WIN_AMD_UMA_IDS)
-        for device in strata_setup.AMD_IGPU_PCI:
-            if device not in ec.WIN_AMD_UMA_IDS:
-                self.assertIn(device, ec.WIN_AMD_IGPU_IDS)
-
-
-@unittest.skipIf(NO_HIP, "there is no HIP engine for arm64 Linux (BACKEND_MATRIX): this test builds one for the host platform")
 class WrongCardFamily(unittest.TestCase):
     """A tester build is for one AMD card family; on another family the person gets one plain line, not a technical list."""
 

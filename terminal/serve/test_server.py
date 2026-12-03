@@ -22,7 +22,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from serve.frontend import ChatTemplate, literal_tags, mark_think_literals, unmark_think_literals  # noqa: E402
-from serve.server import (ANSWER_RESERVE_MIN, CTX_SLACK, ByteTokenizer, EngineDied, EngineNonFinite, GpuBusy, MockEngine,  # noqa: E402
+from serve.server import (ANSWER_RESERVE_MIN, CTX_SLACK, ByteTokenizer, EngineDied, EngineNonFinite, MockEngine,  # noqa: E402
                           PP_DONE_TAIL, Service,
                           StrataEngine, Vision, api_key_of, engine_args, key_matches, layer_split_value, prompt_progress,
                           prompt_tokens_seen,
@@ -351,8 +351,12 @@ class VisionTempFiles(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "no room to answer"):
                 svc.prepare(self.MSGS, None, {})
             engine.max_context = CTX
+            # the output cap now shortens to the room left by default; --no-fit-max-tokens is the refusal this
+            # assertion is about (the test predates the shortening and was shadowed until the class was renamed)
+            svc.fit_max_tokens = False
             with self.assertRaisesRegex(ValueError, "exceeds the context"):
                 svc.prepare(self.MSGS, None, {}, CTX)
+            svc.fit_max_tokens = True
             self.assertEqual(self.leftovers(d), [])
             svc.prepare(self.MSGS, None, {}, 16)                     # one that fits has it
             self.assertEqual(len(self.leftovers(d)), 1)
@@ -592,7 +596,57 @@ class ImageMarkers(unittest.TestCase):
                     self.assertEqual(svc.encode_prompt(msgs, tools, {}), old(msgs, tools))
 
 
-class VisionTempFiles(unittest.TestCase):
+class Hy4ImageMarkers(unittest.TestCase):
+    """The Hy4-Flash pack spells a picture with its own control tokens (start 120118, pad 120120, end 120119) instead
+    of Qwen's <|vision_start|><|image_pad|><|vision_end|>: the substitution has to select that pair, and leave a pad
+    token that is text alone. The tokenizer is the byte one, so the test needs no pack; what is checked is the
+    selection and the expansion, not the numbers."""
+
+    class Hy4Tokenizer(ByteTokenizer):
+        SPECIALS = ByteTokenizer.SPECIALS + ["<｜hy_image▁start:opensource｜>", "<｜hy_image▁pad:opensource｜>",
+                                             "<｜hy_image▁end:opensource｜>"]
+
+    def test_the_hy4_pair_is_selected_and_expanded(self):
+        from serve.server_parts.base import IMAGE_PAD_HY4, VISION_START_HY4, expand_images, image_markers
+        tok = self.Hy4Tokenizer()
+        start = tok.encode(VISION_START_HY4, parse_special=True)[0]
+        pad = tok.encode(IMAGE_PAD_HY4, parse_special=True)[0]
+        end = tok.encode("<｜hy_image▁end:opensource｜>", parse_special=True)[0]
+        # the prompt carries the Hy4 markers, so they win even though the tokenizer also carries Qwen's
+        pad_text, got_pad, got_start = image_markers(tok, [start, pad, end])
+        self.assertEqual((pad_text, got_pad, got_start), (IMAGE_PAD_HY4, pad, start))
+        literal = tok.encode(IMAGE_PAD_HY4, parse_special=False)
+        self.assertGreater(len(literal), 1)          # without parse_special the marker is text, as for Qwen
+
+        def holds(ids, part):
+            return any(ids[i:i + len(part)] == part for i in range(len(ids) - len(part) + 1))
+
+        # one picture: start+pad+end holds `counts[0]` rows; a pad token the text spelled keeps its own tokens
+        head = tok.encode("look: ")
+        ids = head + [start, pad, end] + tok.encode(" and ") + [pad] + tok.encode(" bad")
+        out = expand_images(ids, pad, start, literal, [3])
+        self.assertEqual(out.count(pad), 3)
+        self.assertEqual(out[len(head):len(head) + 5], [start] + [pad] * 3 + [end])
+        self.assertTrue(holds(out, literal))
+        # a second picture in the same prompt is its own place, and the counts have to match exactly
+        two = head + [start, pad, end] + [start, pad, end]
+        self.assertEqual(expand_images(two, pad, start, literal, [2, 4]).count(pad), 6)
+        with self.assertRaisesRegex(ValueError, "do not match"):
+            expand_images(two, pad, start, literal, [2])
+        with self.assertRaisesRegex(ValueError, "do not match"):
+            expand_images(head + [start, pad, end], pad, start, literal, [2, 2])
+
+    def test_qwen_markers_are_unchanged(self):
+        from serve.server_parts.base import IMAGE_PAD, VISION_START, image_markers
+        tok = ByteTokenizer()
+        pad_text, pad, start = image_markers(
+            tok, tok.encode("<|vision_start|><|image_pad|>", parse_special=True))
+        self.assertEqual((pad_text, pad, start),
+                         (IMAGE_PAD, tok.encode(IMAGE_PAD, parse_special=True)[0],
+                          tok.encode(VISION_START, parse_special=True)[0]))
+
+
+class VisionTempFilesAndPaths(unittest.TestCase):   # a second class with the older name shadowed this one
     """#480 (a TEMP path with a space), #874 (the per-request embeddings file), #735 (Smart App Control)."""
 
     def test_work_dir_has_no_space_when_temp_has_one(self):
@@ -1878,70 +1932,6 @@ class SharedPrefix(unittest.TestCase):
         ids, _, _ = self.svc.prepare(self.MSGS, None, {}, 16, req=req)
         self.assertEqual(req, {"temperature": 0})
         self.assertEqual(ids, self.svc.prepare(self.MSGS, None, {}, 16)[0])
-
-    def test_inkling_auto_prefix_requires_opt_in_and_engine_capability(self):
-        svc = Service(MockEngine(self.tok, "ok", max_context=CTX), self.tok,
-                      ChatTemplate(ROOT / "serve/chat_template.jinja"))
-        svc.inkling = True
-        svc.engine.info = {"shared_prefix": 1, "chunk": "8"}
-        with mock.patch.dict(os.environ, {"STRATA_INKLING_SHARED_PREFIX": "0"}):
-            req = {}
-            svc.prepare(self.MSGS, None, {}, 16, req=req)
-            self.assertNotIn("strata_prefix", req)
-        with mock.patch.dict(os.environ, {"STRATA_INKLING_SHARED_PREFIX": "1"}):
-            req = {}
-            first, _, _ = svc.prepare(self.MSGS, None, {}, 16, req=req)
-            n = req["strata_prefix"]["tokens"]
-            self.assertEqual(n % 8, 0)
-            self.assertIn(f"pin={n}", StrataEngine.sampling_keys(req, inkling=True).split())
-            self.assertNotIn(f"pin={n}", StrataEngine.sampling_keys(req, hy4=True).split())
-            exact = svc.resolve_prefix({"messages": 1}, self.MSGS, None, {}, first)["tokens"]
-            self.assertLess(exact - n, 8)
-            changed = [self.MSGS[0], {"role": "user", "content": "A different conversation"}]
-            second, _, _ = svc.prepare(changed, None, {}, 16, req={})
-            self.assertEqual(first[:n], second[:n])
-            svc.engine.info = {}
-            req = {}
-            svc.prepare(self.MSGS, None, {}, 16, req=req)
-            self.assertNotIn("strata_prefix", req)
-
-    def test_inkling_auto_prefix_preserves_explicit_boundary_and_skips_no_system(self):
-        svc = Service(MockEngine(self.tok, "ok", max_context=CTX), self.tok,
-                      ChatTemplate(ROOT / "serve/chat_template.jinja"))
-        svc.inkling = True
-        svc.engine.info = {"shared_prefix": "1"}
-        with mock.patch.dict(os.environ, {"STRATA_INKLING_SHARED_PREFIX": "1"}):
-            req = {"strata_prefix": {"tokens": 5}}
-            svc.prepare(self.MSGS, None, {}, 16, req=req)
-            self.assertEqual(req["strata_prefix"], {"tokens": 5})
-            self.assertIn("pin=5", StrataEngine.sampling_keys(req, inkling=True).split())
-            req = {}
-            svc.prepare(self.MSGS[1:], None, {}, 16, req=req)
-            self.assertNotIn("strata_prefix", req)
-            # Without shared_prefix=1, explicit strata_prefix drops cleanly instead of sending pin=.
-            svc.engine.info = {}
-            req = {"strata_prefix": {"tokens": 5}}
-            with contextlib.redirect_stdout(io.StringIO()):
-                svc.prepare(self.MSGS, None, {}, 16, req=req)
-            self.assertEqual(req["strata_prefix"], {})
-            self.assertFalse([k for k in StrataEngine.sampling_keys(req, inkling=True).split() if k.startswith("pin=")])
-
-    def test_inkling_prefix_skipped_when_request_has_images(self):
-        svc = Service(MockEngine(self.tok, "ok", max_context=CTX), self.tok,
-                      ChatTemplate(ROOT / "serve/chat_template.jinja"))
-        svc.inkling = True
-        svc.engine.info = {"shared_prefix": 1, "chunk": 8, "images": 1}
-        msgs = [self.MSGS[0], {"role": "user", "content": [
-            {"type": "image", "source": "fake.png"}, {"type": "text", "text": "describe"}]}]
-        with mock.patch.dict(os.environ, {"STRATA_INKLING_SHARED_PREFIX": "1"}), \
-                mock.patch("serve.server.inkling_kind.write_images", return_value=["/tmp/fake.png"]):
-            req = {}
-            svc.prepare(msgs, None, {}, 16, req=req)
-            self.assertNotIn("strata_prefix", req)
-            req = {"strata_prefix": {"tokens": 5}}
-            with contextlib.redirect_stdout(io.StringIO()):
-                svc.prepare(msgs, None, {}, 16, req=req)
-            self.assertEqual(req["strata_prefix"], {})
 
 
 class GpuChoice(unittest.TestCase):
@@ -4607,7 +4597,7 @@ class SharingTheGpu(unittest.TestCase):
         self.assertEqual(self._raw_chat()[0], 200)
 
     def test_gpu_refusal_on_responses_sends_retry_after_too(self):
-        """The same refusal as above on /v1/responses: docs/DETAILS.md promises the header with no route limit."""
+        """The same refusal as above on /v1/responses: the header is promised with no route limit."""
         self.svc.min_free_vram_mib = 8000
         self.svc.free_vram_mib = lambda: 2000
         self.svc.vram_free_wait_s = 0.2                              # (not the 15 s wait for memory)
@@ -6052,84 +6042,6 @@ class AmdTelemetry(unittest.TestCase):
                 self.assertEqual(svc.free_vram_mib(), 26 << 10)
 
 
-IOREG_FIXTURE = '''
-  +-o AGXAcceleratorG13X  <class AGXAcceleratorG13X, id 0x100000428, registered, matched, active, busy 0 (0 ms), retain 41>
-    {
-      "IOClass" = "AGXAcceleratorG13X"
-      "model" = "Apple M1 Max"
-      "PerformanceStatistics" = {"In use system memory (driver)"=0,"Alloc system memory"=22991831040,"Tiler Utilization %"=36,"recoveryCount"=44,"lastRecoveryTime"=216970984728,"Renderer Utilization %"=35,"TiledSceneBytes"=1671168,"Device Utilization %"=76,"SplitSceneCount"=0,"Allocated PB Size"=76152832,"In use system memory"=13384105984}
-      +-o IOUserClientCreator  <class IOUserClientCreator, id 0x100000429, registered, matched, active, busy 0 (0 ms), retain 5>
-        {
-          "IOUserClientCreator" = "pid 402, WindowServer"
-        }
-    }
-
-  +-o AGXAccelerator  <class AGXAccelerator, id 0x10000042a, registered, matched, active, busy 0 (0 ms), retain 12>
-    {
-      "IOClass" = "AGXAccelerator"
-      "model" = "Apple M2 Ultra"
-      "PerformanceStatistics" = {"Renderer Utilization %"=3,"Tiler Utilization %"=2,"In use system memory"=1234567890}
-    }
-'''
-
-WORKING_SET = 26800603136          # bytes; the M1 Max's device in the fixture above
-
-
-class MacTelemetry(unittest.TestCase):
-    """The macOS (Metal backend) reader: IOKit's IOAccelerator nodes and the device's Metal working set."""
-
-    def _reader(self, index=0, text=IOREG_FIXTURE):
-        from serve import telemetry
-        return telemetry._Metal(index, run=lambda: text)
-
-    def test_readings(self):
-        g = self._reader()
-        self.assertTrue(g.ok())
-        self.assertEqual(g.name(), "Apple M1 Max")
-        with mock.patch("serve.telemetry.metal_working_set", lambda: WORKING_SET):
-            self.assertEqual(g.read(), {"util": 76, "mem_used": 13384105984, "mem_total": WORKING_SET})
-        # the second accelerator is index 1: the older chips' renderer/tiler-only utilization is the fallback
-        g1 = self._reader(1)
-        self.assertTrue(g1.ok())
-        with mock.patch("serve.telemetry.metal_working_set", lambda: WORKING_SET):
-            self.assertEqual(g1.read()["util"], 3)          # the renderer, the higher of the two
-            self.assertEqual(g1.name(), "Apple M2 Ultra")
-        self.assertFalse(self._reader(5).ok())
-
-    def test_no_registry(self):
-        g = self._reader(text="")
-        self.assertFalse(g.ok())
-        self.assertEqual(g.read(), {})
-        self.assertIsNone(g.name())
-
-    def test_bad_process(self):
-        from serve import telemetry
-        g = telemetry._Metal(0, run=lambda: (_ for _ in ()).throw(OSError("no ioreg")))
-        self.assertFalse(g.ok())
-        self.assertEqual(g.read(), {})
-
-    def test_note_reaches_the_monitor(self):
-        from serve import telemetry
-        t = telemetry.Telemetry(extra=lambda: {"tok_s": 1.0})
-        try:
-            with mock.patch.object(telemetry, "gpu_reader", lambda index=0, amd=False: self._reader()):
-                t2 = telemetry.Telemetry(extra=lambda: {"tok_s": 1.0})
-                try:
-                    self.assertEqual(t2.static["gpu_name"], "Apple M1 Max")
-                    self.assertIn("powermetrics", t2.static["gpu_note"])
-                    with mock.patch("serve.telemetry.metal_working_set", lambda: WORKING_SET):
-                        s = t2.sample()
-                    self.assertEqual(s["gpu_util"], 76)
-                    self.assertEqual(s["gpu_mem_used"], 13384105984)
-                    self.assertEqual(s["gpu_mem_total"], WORKING_SET)
-                    self.assertIsNone(s.get("gpu_temp"))       # no reading without root; the cards show a dash
-                    self.assertIsNone(s.get("gpu_pcie_gen"))
-                finally:
-                    t2.close()
-        finally:
-            t.close()
-
-
 class TelemetryNoDisks(unittest.TestCase):
     """psutil.disk_io_counters() returns None where it finds no disk (a gVisor container; Windows with its disk counters
     off): the sampler goes on without a disk reading instead of its thread ending at the first sample, which left
@@ -6227,6 +6139,7 @@ class SilentEngine(unittest.TestCase):
                 f.write("cudaMalloc: out of memory\n")
             self.assertIn("running out of RAM", engine.death_note())
 
+    @unittest.skipIf(sys.platform == "win32", "RLIMIT_RTTIME and POSIX signal numbers do not exist on Windows")
     def test_death_note_names_a_finite_rttime_limit_on_signal_9(self):
         # #3238: a hard RLIMIT_RTTIME of 0 (PipeWire without rtkit) kills with -9 and no OOM; say so, not "out of RAM"
         import sys
@@ -6262,8 +6175,10 @@ class SilentEngine(unittest.TestCase):
             engine.log_path = os.path.join(d, "e.log")
             with open(engine.log_path, "w", encoding="utf-8") as f:
                 f.write("strata prefill: layer-major (layers 0..48): 6440 tokens in 1 super-chunk(s)\n")
-            for rc, words in ((0xC0000005, "access violation"), (0xC0000409, "stack buffer overrun"), (0xC000001D, "illegal instruction"),
-                              (-11, "SIGSEGV"), (-4, "SIGILL")):
+            codes = [(0xC0000005, "access violation"), (0xC0000409, "stack buffer overrun"), (0xC000001D, "illegal instruction")]
+            if sys.platform != "win32":
+                codes += [(-11, "SIGSEGV"), (-4, "SIGILL")]
+            for rc, words in codes:
                 engine.proc.poll.return_value = rc
                 note = engine.death_note()
                 with self.subTest(rc=rc):
@@ -6312,8 +6227,9 @@ class SilentEngine(unittest.TestCase):
                 with self.subTest(rc=rc, windows=True):
                     self.assertIn("running out of RAM", self._on_windows(engine))        # the engine's own log says bad_alloc
             open(engine.log_path, "w").close()
-            engine.proc.poll.return_value = -9                                          # the kernel's kill (the OOM killer) stays the RAM story
-            self.assertIn("running out of RAM", engine.death_note())
+            if sys.platform != "win32":                                                 # signal 9 is a POSIX exit description
+                engine.proc.poll.return_value = -9                                      # the kernel's kill (the OOM killer) stays the RAM story
+                self.assertIn("running out of RAM", engine.death_note())
 
     def test_prompt_chunks_set_the_wait(self):
         # a PP line every second, at 100 tok/s: far over a 0.3 s silence, but each chunk is on time for its size
@@ -7521,7 +7437,6 @@ class PrepareCancelled(unittest.TestCase):
                 self.assertLess(time.perf_counter() - t0, 3)
 
     def test_cancel_between_pictures_stops_the_next_encode(self):
-        import tempfile
         from serve.server import ClientGone, Vision
         cancel, seen = threading.Event(), []
         v = Vision.__new__(Vision)

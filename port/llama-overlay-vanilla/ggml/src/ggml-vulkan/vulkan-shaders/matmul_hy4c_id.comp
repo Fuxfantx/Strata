@@ -1,0 +1,224 @@
+#version 450
+
+#extension GL_EXT_control_flow_attributes : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+
+// Hy4c routed-expert prefill matmul.  count_experts.comp has already grouped this stack's (slot, token) assignments by
+// expert: routes[0] is the tile count, routes[1 + 2*t] / routes[2 + 2*t] are a tile's expert and valid assignment count,
+// and the packed (token << 16) | slot ids of tile t start at routes[row_ids_offset + t*ASSIGN].
+//
+// The workgroup is four subgroups of the matvec's 64 lanes.  One subgroup owns ROWS_PER_SUB output rows of one expert
+// and the whole assignment tile, so a weight row is decoded once and dotted with every assignment in the tile instead
+// of once per token.  Each lane keeps the matvec's lane/block split, code order and subgroup reduction, so an output is
+// bit-identical to mul_mat_vec_hy4c_id.comp; only the work decomposition changes, not the arithmetic.
+//
+// Bindings: 0 = A codes, 1 = S scale plane, 2 = C codebook, 3 = B f32 activation, 4 = D f32 output, 5 = the grouping
+// table.  The scalars come from the parameter block (binding 12), never from push constants.
+#if !defined(PARAM_BLOCK_ENABLED)
+#error "matmul_hy4c_id.comp must be built with PARAM_BLOCK_ENABLED"
+#endif
+
+#if defined(CSQ8)
+#define CODE_BITS 3u
+#define CB_OFFSET 0u
+#define BLOCK_WORDS 48u
+#define CB_N 8u
+#define VECTOR 0
+#elif defined(CSQ4)
+#define CODE_BITS 2u
+#define CB_OFFSET 8u
+#define BLOCK_WORDS 32u
+#define CB_N 4u
+#define VECTOR 0
+#elif defined(VQ4_128)
+#define CODE_BITS 7u
+#define CB_OFFSET 12u
+#define BLOCK_WORDS 28u
+#define CB_N 128u
+#define VECTOR 1
+#elif defined(VQ4_64)
+#define CODE_BITS 6u
+#define CB_OFFSET 524u
+#define BLOCK_WORDS 24u
+#define CB_N 64u
+#define VECTOR 1
+#else
+#error "matmul_hy4c_id: no type selected"
+#endif
+
+#define CODE_MASK ((1u << CODE_BITS) - 1u)
+
+// The same lane/block split as the matvec: 32 codes per lane is a whole number of words for every layout, so a lane
+// reads its run with one aligned word range.
+#define CODES_PER_LANE 32u
+#define LANES_PER_BLOCK ((VECTOR != 0 ? 128u : 512u) / CODES_PER_LANE)
+#define VEC (VECTOR != 0 ? 4u : 1u)
+#define WEIGHTS_PER_LANE (CODES_PER_LANE * VEC)
+#define WORDS_PER_LANE (BLOCK_WORDS / LANES_PER_BLOCK)
+// Assignments per expert tile.  This is also the count_experts row-tile size (the host creates the pipeline with
+// wg_denoms {ROWS_PER_WG, ASSIGN, 1}), so one tile is one workgroup.
+#define ASSIGN 8u
+// Four 64-lane subgroups, each owning two rows.
+#define WG 256u
+#define ROWS_PER_SUB 2u
+#define ROWS_PER_WG (4u * ROWS_PER_SUB)
+
+layout(local_size_x = WG, local_size_y = 1, local_size_z = 1) in;
+
+// vk_mat_mat_id_hy4c_push_constants, field for field.
+#define PARAM_BLOCK_BINDING 12
+layout (binding = PARAM_BLOCK_BINDING, std430) readonly buffer parameter
+{
+    uint M;               // output rows per expert
+    uint K;               // weights per row
+    uint batch_stride_a;  // weights per expert stack
+    uint batch_stride_b;  // activation elements per token
+    uint batch_stride_d;  // output elements per token
+    uint ne11;            // activation rows per token (ids->ne[0] % ne11 == 0)
+    uint ne11mp;          // magic multiplier for % ne11
+    uint ne11L;           // shift for % ne11
+    uint row_ids_offset;  // first packed id of tile 0
+} p;
+
+layout(binding = 0) readonly buffer A { uint acodes[]; };
+layout(binding = 1) readonly buffer S { float ascale[]; };
+#if VECTOR
+// The VQ codebooks are vec4 tables; both offsets are a multiple of 16 bytes, so the float table can be read as vec4.
+layout(binding = 2) readonly buffer C { vec4 codebook[]; };
+#else
+layout(binding = 2) readonly buffer C { float codebook[]; };
+#endif
+// One vec4 load per four weights: every index this shader forms is a multiple of four, and the host only routes an
+// activation whose binding offset is 16-byte aligned.
+layout(binding = 3) readonly buffer B { vec4 bf32[]; };
+layout(binding = 4) writeonly buffer D { float outv[]; };
+layout(binding = 5) readonly buffer R { uint routes[]; };
+
+#if VECTOR
+shared vec4 s_cb[CB_N];
+#else
+shared float s_cb[CB_N];
+#endif
+// Per assignment: first activation element (in vec4 units) and first output element.
+shared uint s_bbase[ASSIGN];
+shared uint s_dbase[ASSIGN];
+
+// `wv` is the lane's run of code words, plus one zero word: a code that starts in the last word never needs it (it ends
+// by the word's top bit), but the index stays a constant expression and the array stays in registers.
+#define CODE_WORD(t)  (((t) * CODE_BITS) >> 5u)
+#define CODE_SHIFT(t) (((t) * CODE_BITS) & 31u)
+#define CODE_AT(t)                                                                                        \
+    (((wv[CODE_WORD(t)] >> CODE_SHIFT(t)) |                                                               \
+      (CODE_SHIFT(t) == 0u ? 0u : (wv[CODE_WORD(t) + 1u] << (32u - CODE_SHIFT(t))))) & CODE_MASK)
+
+void main() {
+    const uint tid = gl_LocalInvocationID.x;
+    const uint tile_idx = gl_WorkGroupID.y + gl_WorkGroupID.z * gl_NumWorkGroups.y;
+    const uint row0 = gl_WorkGroupID.x * ROWS_PER_WG;
+    // Every bounds test is uniform for the workgroup, so an early return cannot skip a barrier.
+    if (tile_idx >= routes[0] || row0 >= p.M) {
+        return;
+    }
+
+    const uint expert = routes[1u + 2u * tile_idx];
+    const uint valid = min(routes[2u + 2u * tile_idx], ASSIGN);
+
+    // The codebook is small (32 bytes for CSQ8, 2 KB of vec4 for VQ4_128) and read once per workgroup.
+#if VECTOR
+    for (uint i = tid; i < CB_N; i += WG) {
+        s_cb[i] = codebook[CB_OFFSET / 4u + i];
+    }
+#else
+    for (uint i = tid; i < CB_N; i += WG) {
+        s_cb[i] = codebook[CB_OFFSET + i];
+    }
+#endif
+    barrier();
+
+    // One packed id per assignment.  An expert's tile is never empty (count_experts only writes tiles for experts it
+    // has seen); padding past `valid` is zeroed there and stays unread.
+    if (tid < ASSIGN) {
+        const uint packed = routes[p.row_ids_offset + tile_idx * ASSIGN + tid];
+        const uint tok = packed >> 16u;
+        const uint slot = packed & 0xFFFFu;
+        // slot stays below the slot-count limit, so the magic multiply is valid (SHADER_CONVENTIONS.md rule 3; a
+        // divisor of 1 gives multiplier 1, shift 0).
+        uint e0msbs, e0lsbs;
+        umulExtended(slot, p.ne11mp, e0msbs, e0lsbs);
+        const uint row_in_act = slot - (((e0msbs + slot) >> p.ne11L) * p.ne11);
+        s_bbase[tid] = row_in_act * p.K + tok * p.batch_stride_b;
+        s_dbase[tid] = tok * p.batch_stride_d + slot * p.M;
+    }
+    barrier();
+
+    const uint sg = tid / 64u;
+    const uint lane = tid % 64u;
+    const uint lane_in = lane % LANES_PER_BLOCK;
+    const uint group = lane / LANES_PER_BLOCK;
+    const uint groups = 64u / LANES_PER_BLOCK;
+    const uint nb = p.K / 512u;                            // 512-weight blocks in a row
+    const uint a_stride = nb * BLOCK_WORDS;
+    const uint a_stack = expert * (p.batch_stride_a / 512u) * BLOCK_WORDS;
+
+    float acc[ROWS_PER_SUB][ASSIGN];
+    [[unroll]] for (uint r = 0; r < ROWS_PER_SUB; ++r) {
+        [[unroll]] for (uint j = 0; j < ASSIGN; ++j) {
+            acc[r][j] = 0.0f;
+        }
+    }
+
+    // The lane's block sequence is the matvec's: group, group + groups, ... below nb.
+    for (uint blk = group; blk < nb; blk += groups) {
+        const uint e = blk * 512u + lane_in * WEIGHTS_PER_LANE;
+        [[unroll]] for (uint r = 0; r < ROWS_PER_SUB; ++r) {
+            const uint row = row0 + sg * ROWS_PER_SUB + r;
+            if (row < p.M) {
+                const uint wbase = a_stack + blk * BLOCK_WORDS + row * a_stride + lane_in * WORDS_PER_LANE;
+                uint wv[WORDS_PER_LANE + 1u];
+                [[unroll]] for (uint i = 0; i < WORDS_PER_LANE; ++i) {
+                    wv[i] = acodes[wbase + i];
+                }
+                wv[WORDS_PER_LANE] = 0u;
+                const uint s_row = (expert * p.M + row) * nb;
+                // The weight run is decoded once and dotted with every assignment of the tile.  Each assignment
+                // keeps the matvec's own accumulation order, so the result is that kernel's value.
+                [[unroll]] for (uint j = 0; j < ASSIGN; ++j) {
+                    if (j < valid) {
+                        float s = 0.0f;
+                        const uint bj = (s_bbase[j] + e) >> 2u;
+#if VECTOR
+                        [[unroll]] for (uint t = 0; t < CODES_PER_LANE; ++t) {
+                            s += dot(s_cb[CODE_AT(t)], bf32[bj + t]);
+                        }
+#else
+                        [[unroll]] for (uint t4 = 0; t4 < CODES_PER_LANE / 4u; ++t4) {
+                            const vec4 bv = bf32[bj + t4];
+                            const uint t = t4 * 4u;
+                            s = fma(s_cb[CODE_AT(t + 0u)], bv.x, s);
+                            s = fma(s_cb[CODE_AT(t + 1u)], bv.y, s);
+                            s = fma(s_cb[CODE_AT(t + 2u)], bv.z, s);
+                            s = fma(s_cb[CODE_AT(t + 3u)], bv.w, s);
+                        }
+#endif
+                        // The 512 weights share one scale: one multiply per block, not one per weight.
+                        acc[r][j] = fma(s, ascale[s_row + blk], acc[r][j]);
+                    }
+                }
+            }
+        }
+    }
+
+    // K reduction: within a subgroup, exactly the matvec's.  One subgroup owns each row, so its subgroupAdd is the
+    // whole row sum and no cross-subgroup pass is needed.
+    [[unroll]] for (uint r = 0; r < ROWS_PER_SUB; ++r) {
+        const uint row = row0 + sg * ROWS_PER_SUB + r;
+        const bool row_ok = row < p.M;
+        [[unroll]] for (uint j = 0; j < ASSIGN; ++j) {
+            const float v = subgroupAdd(row_ok ? acc[r][j] : 0.0f);
+            if (lane == 0u && row_ok && j < valid) {
+                outv[s_dbase[j] + row] = v;
+            }
+        }
+    }
+}

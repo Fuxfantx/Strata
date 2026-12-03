@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import unittest
 
-from tests.terminal.launch_support import HW_12, Home, catalog, text_of
+from tests.terminal.launch_support import HW_12, Home, text_of
 from tests.terminal.test_fix2_tui_0216 import goto, small
 from tests.terminal.test_launch_tui import make_ctx
 

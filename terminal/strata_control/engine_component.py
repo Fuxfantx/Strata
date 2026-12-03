@@ -132,7 +132,6 @@ class EngineComponent:
     variant: str = ""                                     # optional tag when one backend has several builds (cuda13, cuda12)
     signature: dict | None = None                         # S6: {"alg", "key_id", "value"} over signing_payload()
     raw: dict = field(default_factory=dict, repr=False)   # the manifest as read, for the signature check
-    shape: str = ""                                       # the engine of one model shape (strata_control/shape_engine.py): its compiled geometry's name; "" for the Strata engine
     local: bool = False                                   # (#5114) built on this computer and added with `strata components add-build`: unsigned, used only when chosen
 
     @property
@@ -151,8 +150,7 @@ class EngineComponent:
         return {"id": self.id, "version": self.version, "platform": self.platform, "backend": self.backend,
                 "entrypoint": self.entrypoint, "exe": str(self.exe), "root": str(self.root),
                 "min_runtime": self.min_runtime, "archs": list(self.archs), "min_driver": dict(self.min_driver),
-                "build_id": self.build_id, "variant": self.variant, "signed": bool(self.signature), "local": self.local, "file_count": len(self.files), "bytes": sum(item[2] for item in self.files),
-                **({"shape": self.shape} if self.shape else {})}
+                "build_id": self.build_id, "variant": self.variant, "signed": bool(self.signature), "local": self.local, "file_count": len(self.files), "bytes": sum(item[2] for item in self.files)}
 
 
 def package_lib_dirs(folder) -> list[str]:
@@ -277,9 +275,7 @@ def _plain_relative(path: str) -> str:
 
 
 def read_manifest(folder: Path, component_id: str = COMPONENT_ID) -> EngineComponent:
-    """The manifest of the package in `folder`. `component_id` is the component the caller expects: the Strata engine (``strata-engine``) or the engine of
-    one model shape (``strata-q4-lite``, strata_control/shape_engine.py). A package of one kind is never read as the other: the id and the ``shape`` member
-    must agree with it, so an older Control (which only knows ``strata-engine``) refuses a shape engine that was put into its engine folder by hand."""
+    """The manifest of the package in `folder`. `component_id` is the component the caller expects (this branch has one: ``strata-engine``)."""
     path = folder / MANIFEST
     try:
         data = json.loads(path.read_text(encoding="utf-8-sig"))
@@ -292,15 +288,6 @@ def read_manifest(folder: Path, component_id: str = COMPONENT_ID) -> EngineCompo
     schema = data["schema_version"]
     if data.get("id") != component_id or data.get("name", component_id) != component_id:
         raise ComponentProblem(f"{MANIFEST} is not an engine component (id {data.get('id')!r})")
-    shape = ""
-    if component_id == COMPONENT_ID:
-        if data.get("shape"):
-            raise ComponentProblem(f"{MANIFEST} is the engine of a model shape, not the Strata engine")
-    else:
-        from strata_control import shape_engine
-        shape = str(data.get("shape") or "")
-        if not shape or shape_engine.component_id(shape) != component_id:
-            raise ComponentProblem(f"{MANIFEST} names the shape {shape!r}, which is not the one of {component_id}")
     for key in ("version", "platform", "backend", "entrypoint"):
         if not isinstance(data.get(key), str) or not data[key]:
             raise ComponentProblem(f"{MANIFEST} has no {key}")
@@ -345,21 +332,7 @@ def read_manifest(folder: Path, component_id: str = COMPONENT_ID) -> EngineCompo
         entrypoint=entry, files=tuple(parsed), root=folder, min_runtime=data.get("min_runtime"),
         archs=tuple(archs), notes=str(data.get("notes") or ""), min_driver=dict(driver),
         build_id=str(data.get("build_id") or ""), variant=str(data.get("variant") or ""), signature=signature,
-        raw=data, shape=shape, local=data.get("local") is True and not signature)
-
-
-def read_manifest_any(folder: Path) -> EngineComponent:
-    """The manifest of a package of either kind: the Strata engine, or the engine of a model shape (its id names the shape's component). For the release tools, which
-    handle both; the start path asks for the one it wants (read_manifest with the component's id)."""
-    try:
-        raw_id = json.loads((folder / MANIFEST).read_text(encoding="utf-8-sig")).get("id")
-    except (OSError, ValueError, AttributeError):
-        raw_id = None
-    if isinstance(raw_id, str) and raw_id != COMPONENT_ID:
-        from strata_control import shape_engine
-        if shape_engine.shape_of_component(raw_id):
-            return read_manifest(folder, raw_id)
-    return read_manifest(folder)
+        raw=data, local=data.get("local") is True and not signature)
 
 
 # ----------------------------------------------------------------------------------------------- signature (S6)
@@ -499,7 +472,7 @@ def split_backend(value) -> tuple[str, str]:
     return name, ""
 
 
-BACKEND_ALIASES = {"nvidia": "cuda", "amd": "hip", "intel": "sycl", "arc": "sycl"}
+BACKEND_ALIASES = {"nvidia": "cuda", "amd": "hip", "intel": "sycl", "arc": "sycl", "adreno": "vulkan", "qualcomm": "vulkan"}
 SAVED_KEY = "engine_backend"
 
 
@@ -507,7 +480,7 @@ def clean_backend_name(value) -> str:
     """What the person typed for --backend, as an engine family name: 'intel' -> 'sycl', 'NVIDIA' -> 'cuda'; '' when it names none."""
     name = str(value or "").strip().lower()
     name = BACKEND_ALIASES.get(name, name)
-    return name if name in ("cuda", "hip", "sycl") else ""
+    return name if name in ("cuda", "hip", "sycl", "vulkan", "cpu") else ""
 
 
 def saved_backend(environ=None) -> str | None:
@@ -553,6 +526,11 @@ def detect_backend(environ=None) -> tuple[str | None, str]:
         return chosen, "saved choice"
     if host_platform().startswith("macos"):
         return "metal", "platform"
+    if host_platform() == "windows-arm64":
+        # This branch's own target: the Adreno GPU has no vendor tool to ask and its engine is the one Vulkan component
+        # (BACKEND_MATRIX maps vulkan to windows-arm64).  The platform is the answer, as Metal is on a Mac, so the
+        # installed package is usable without STRATA_ENGINE_BACKEND or an explicit --backend.
+        return "vulkan", "platform"
     # Windows: the display adapters are the machine's own statement about which cards it has, so they decide first. A leftover
     # nvidia-smi from a card that was taken out, or a toolkit installed for another card, must never outvote them: that is how an
     # AMD PC was given a CUDA engine (#3688). A tool is only asked about a make that has an adapter here.
@@ -1093,7 +1071,7 @@ def hip_family(arch: str) -> str:
 #: that has none: a family in this table gets the plain "no ready-made engine" line instead of "Ask for the X build".
 NO_PACKAGE_HIP: dict[str, str] = {}
 NO_PACKAGE_SENTENCE = ("This release has no ready-made Strata engine for the AMD {0} series. Strata can only run on it with an engine built for "
-                       "that card (docs/AMD_HIP.md, \"RDNA2\").")
+                       "that card (\"RDNA2\").")
 
 
 def no_package_note(archs) -> str | None:
@@ -1324,16 +1302,7 @@ def expand(value: str, cfg: dict | None = None, *, root: Path | None = None, ful
     name = value[len(REFERENCE_PREFIX):]
     backend = (cfg or {}).get("backend")
     if name not in ("", COMPONENT_ID):
-        from strata_control import shape_engine
-        shape = shape_engine.shape_of_component(name)
-        if shape is None:
-            raise EngineMissing(f"the run config names an unknown component {name!r}", root or components_dir())
-        try:                                              # the engine of a model shape: its own folder, never the Strata engine's
-            return str(resolve(shape_engine.root(shape, root), backend=backend if backend in BACKEND_MATRIX else None, full=full, component_id=name).exe)
-        except EngineIntegrityError:
-            raise
-        except EngineMissing as exc:
-            raise shape_engine.ShapeEngineMissing(shape, exc.reason, shape_engine.root(shape, root), problems=exc.problems, title=(cfg or {}).get("shape_title")) from None
+        raise EngineMissing(f"the run config names an unknown component {name!r}", root or components_dir())
     return str(resolve(root, backend=backend if backend in BACKEND_MATRIX else None, full=full).exe)
 
 
@@ -1358,11 +1327,4 @@ def status(root: Path | None = None, *, backend: str | None = None, full: bool =
         report["usable"] = True
     except EngineMissing as exc:
         report["notice"] = getattr(exc, "driver_notice", None) or getattr(exc, "plain_notice", None) or str(exc)
-    try:                                              # the engines of model shapes (strata_control/shape_engine.py): reported only when this PC has one
-        from strata_control import shape_engine
-        shapes = shape_engine.status(root)
-        if shapes:
-            report["shapes"] = shapes
-    except Exception:                                 # noqa: BLE001 - informational only
-        pass
     return report

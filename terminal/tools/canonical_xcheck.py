@@ -14,7 +14,7 @@ A canonical form that stored the codes as unsigned 0..3 and decoded `code * d` w
 and be wrong on all of them by one step. That is why the source expression is transcribed rather than
 re-derived, and why this test exists.
 
-`docs/pack-format.md` §2.1 says Q2_0 -> S2 splits codes and scales into separate planes with NO value change.
+The pack format (§2.1) says Q2_0 -> S2 splits codes and scales into separate planes with NO value change.
 This checks exactly that claim.
 
 Run: python tools/canonical_xcheck.py [--tensors 4] [--gguf PATH]
@@ -39,7 +39,15 @@ sys.path.insert(0, os.path.join(REPO, "ref"))
 
 import gguf_reader as G                                    # noqa: E402
 from gguf_writer import dequantize_q2_0                    # noqa: E402,F401  (kept: the packaged Control's bundle list follows this import)
-from load import _dequant_flat                             # noqa: E402
+
+# The reference decoder (`ref/load.py`, upstream Strata's engine loader) is not carried by this branch: `strata_pack`
+# imports this module for the mapping table only, so the import is optional and `reference_values()` says what is
+# missing when a caller actually needs the non-float reference.  Keeping it at import time made `strata_pack` (and so
+# the packaged Control's import check) fail with ModuleNotFoundError before it could do anything.
+try:
+    from load import _dequant_flat                         # noqa: E402
+except ImportError:
+    _dequant_flat = None
 
 # default: $STRATA_SHARD1, else the development layout (<Strata>/Q2_0 beside <Strata>/Public/Engine)
 SHARD1 = os.environ.get("STRATA_SHARD1") or os.path.join(os.path.dirname(os.path.dirname(REPO)), "Q2_0",
@@ -255,7 +263,8 @@ def from_s4_q3_k(parts):
 # load-bearing: this codebook is NOT affine, so unlike Q2_0's `-1`, Q3_K's `-4` and Q4_0's `-8` it cannot be
 # expressed as a bias on the code.  It is a 16-entry table lookup, and the canonical decode has to say so.
 # Checked against two independent files before use, because a codebook is exactly the kind of constant that
-# has silent variants: ggml-cpu/llamafile/sgemm.cpp L1361 and ggml-opencl/kernels/mul_mv_iq4_nl_f32.cl L30.
+# has silent variants: ggml-cpu/llamafile/sgemm.cpp L1361 and, in the upstream tree this branch prunes,
+# ggml-opencl/kernels/mul_mv_iq4_nl_f32.cl L30.
 KV_IQ4NL = np.array([-127, -104, -83, -65, -49, -35, -22, -10,
                         1,   13,  25,  38,  53,  69,  89, 113], dtype=np.float32)
 
@@ -549,7 +558,7 @@ def to_s2(raw: bytes):
 def from_s2(parts):
     """The decode a kernel would do.  Transcribed from `dequantize_row_q2_0`, including the `- 1`.
 
-    One integer subtract then ONE f32 multiply, in that order, for the reason docs/pack-format.md §3.1 gives:
+    One integer subtract then ONE f32 multiply, in that order, for the reason the pack format (§3.1) gives:
     folding the bias into the value domain is not bit-exact.
     """
     codes, scales = parts
@@ -582,13 +591,20 @@ def reference_values(tname: str, raw: bytes):
     Q2_0 goes through `gguf_writer.dequantize_q2_0` and everything else through gguf-py, both reached via
     `_dequant_flat`.  The three float types are the exception and have to bypass it: `_dequant_flat` handles
     them with this project's OWN `_bf16_to_f32` and numpy views, so for those the project's reference would
-    be checking itself.  tools/strata_quants.py implements all three independently of ref/load.py, so it is used directly here.
+    be checking itself.  tools/strata_quants.py (or gguf-py, with STRATA_GGUF_PY) implements all three independently of ref/load.py, so it is used directly here.
+
+    This branch does not carry `ref/load.py` (the upstream engine's loader): for the non-float types the
+    reference cannot be produced here, and that is said in one sentence instead of an import traceback.
     """
     buf = np.frombuffer(raw, dtype=np.uint8)
     if tname in ("F32", "F16", "BF16"):
         from _paths import gguf_lib
         g = gguf_lib()
         return np.asarray(g.quants.dequantize(buf, g.GGMLQuantizationType[tname]), dtype=np.float32)
+    if _dequant_flat is None:
+        raise RuntimeError(
+            "the reference decoder terminal/ref/load.py is not carried by this branch, so the %s reference "
+            "values cannot be produced here; the F32/F16/BF16 references come from gguf-py and still work" % tname)
     return np.asarray(_dequant_flat(tname, buf), dtype=np.float32)
 
 

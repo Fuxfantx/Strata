@@ -44,6 +44,10 @@ class TheEnginesReason(unittest.TestCase):
         lines = ["strata generate: layer split, CUDA1 expert cache: no room", "strata serve: the GPU has too little free VRAM for the prompt path: x"]
         self.assertTrue(vram_fit.engine_stop_reason(lines).startswith("the GPU has too little free VRAM"))
 
+    def test_a_word_boundary_is_not_a_backspace(self):
+        self.assertEqual(vram_fit.engine_stop_reason(["strata serve: 42 MiB of VRAM free: session state does not fit"]),
+                         "42 MiB of VRAM free: session state does not fit")
+
 
 class TheLastLine(unittest.TestCase):
     def explain(self, lines, **result):

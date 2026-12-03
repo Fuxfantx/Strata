@@ -48,7 +48,6 @@ look at the machine (nvidia-smi, the disk kind, the compute mode, a saved calibr
 
 The record of `setup` has `inputs` (what was assumed, so a reviewer sees it), `config_file` (what `config_for` returns, before `write_setup_config()` merges an
 earlier config), `engine` (`engine_args` / `child_env` of that config, as for the other entry points) and `setup_says` (the notes setup prints on the way).
-The classes whose setup is another script (Intel Arc: `sycl/setup_intel.py`; Mac: `metal/setup_mac.py`) are `not_driven` with the reason.
 
 The launch and app entry points still start from `World.base_config`, a hand-built stand-in for setup's output, not from `config_for`.  It differs from what
 `config_for` makes (it has no `--vision`, `--kv-resident`, `--ple-io ram`, `--reserve-mib` ...).  Differences between launch / app_plain / app_models can never come

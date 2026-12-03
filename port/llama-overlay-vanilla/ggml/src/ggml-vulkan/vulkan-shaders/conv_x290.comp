@@ -1,0 +1,211 @@
+#version 450
+
+// Native Adreno convolution for CONV_2D: an implicit GEMM on the 64-row cooperative-matrix fragments.
+//
+// The convolution is written as a matrix product over K = IC * KH * KW, which is the filter's own memory order
+// (k = ic*KH*KW + kh*KW + kw):
+//
+//   acc [TM x BN] += A [TM x KSTEP] * B [KSTEP x BN]
+//
+//   A[m][kk] = filter[k0 + m][kb + kk]                              (row major, m*K + k in the tensor)
+//   B[kk][n] = input[b][ic][iy][ix] for output pixel n, iy/ix from stride, padding and dilation
+//
+// One workgroup computes TM output channels for BN output pixels.  The fragment shape is the one this device reports
+// for KHR cooperative matrix at subgroup scope with f16 A/B/C and Result: 64 x 64 x 16.  Nothing here assumes a
+// 16x16x16 f16-acc fragment, which is the shape upstream's conv_halo.comp hard-codes and the reason that shader
+// cannot run on this device.
+//
+// EXACT (specialization constant 3) is the patch-embedding form: stride equals the filter size in both dimensions, no
+// padding, no dilation.  Every output pixel then reads inside the input, so the taps need no bounds check; that is the
+// carried projectors' class and the branch is compiled out for it.
+//
+// Shared memory: A tile, then B tile, then the output staging tile, which reuses the same array after the last MMA.
+//
+//   smem[0 .. TM*AST)                  A, row major, row stride AST
+//   smem[TM*AST .. TM*AST+BN*BST)      B, column major, column stride BST
+//   smem[0 .. TM*OS)                   output staging, row major, row stride OS
+//
+// A is read from the f32 or f16 filter and converted to f16 on stage; B is the f32 input converted per pixel.  The
+// convolution keeps the f32 output, so the f16 accumulator is the only precision this path gives up.
+
+#extension GL_EXT_control_flow_attributes : enable
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_KHR_memory_scope_semantics : enable
+
+#include "utils.glsl"
+
+#if defined(KNL_F16)
+#define KNL_T float16_t
+#else
+#define KNL_T float
+#endif
+
+layout(binding = 0) readonly buffer K { KNL_T knl[]; };
+layout(binding = 1) readonly buffer S { float src[]; };
+layout(binding = 2) writeonly buffer D { float dst[]; };
+
+#define PARAM_BLOCK_BINDING 12
+layout (binding = PARAM_BLOCK_BINDING, std430) readonly buffer parameter {
+    uint OC;
+    uint OW;
+    uint OH;
+    uint NPQ;          // OW * OH * N
+    uint nb11;         // input row stride, elements
+    uint nb12;         // input channel stride, elements
+    uint nb13;         // input batch stride, elements
+    uint nb1;          // output row stride, elements
+    uint nb2;          // output channel stride, elements
+    uint nb3;          // output batch stride, elements
+    uint OWmp;   uint OWL;
+    uint OWOHmp; uint OWOHL;
+    uint knl_offset;
+    uint src_offset;
+    uint dst_offset;
+    uint K;            // IC * KH * KW
+    uint IW;
+    uint IH;
+    uint s0; uint s1;
+    uint p0; uint p1;
+    uint d0; uint d1;
+} p;
+
+layout(local_size_x_id = 0, local_size_y = 1, local_size_z = 1) in;
+
+// KW and KH are specialization constants: the filter shape identifies the pipeline, and the divides that recover
+// (ic, kh, kw) from a K index are then divides by compile-time constants, not by values from the block.
+layout(constant_id = 1) const uint KW = 1;
+layout(constant_id = 2) const uint KH = 1;
+// 1 = stride == filter size, no padding, no dilation: the taps stay inside the input and need no bounds check.
+layout(constant_id = 3) const uint EXACT = 1;
+
+const uint KSTEP = 16u;   // one f16 A/B fragment K
+const uint TM    = 64u;   // output channels per workgroup (the A fragment row count)
+const uint BN    = 64u;   // output pixels per workgroup (one B fragment column count)
+const uint TAPS  = KW * KH;
+
+// Strides in elements.  The coopMatLoad stride must be a multiple of 16 bytes: 48 bytes for the tiles, 144 for the
+// output staging.
+const uint AST = 24u;
+const uint BST = 24u;
+const uint OS  = 72u;
+
+shared float16_t smem[TM * OS];
+
+uint TID = gl_LocalInvocationID.x;
+const uint A4     = KSTEP / 4u;
+const uint B_BASE = TM * AST;
+
+void stageA(const uint kb, const uint k0) {
+    const uint rows = k0 < p.OC ? min(TM, p.OC - k0) : 0u;
+    for (uint i = TID; i < TM * A4; i += 64u) {
+        const uint m = i / A4;
+        const uint g = i - m * A4;
+        const uint k = kb + g * 4u;
+        const bool rowok = m < rows;
+        const uint base = p.knl_offset + (k0 + m) * p.K + k;
+        [[unroll]] for (uint j = 0; j < 4u; ++j) {
+#if defined(KNL_F16)
+            smem[m * AST + g * 4u + j] = (rowok && k + j < p.K) ? knl[base + j] : float16_t(0.0);
+#else
+            smem[m * AST + g * 4u + j] = (rowok && k + j < p.K) ? float16_t(knl[base + j]) : float16_t(0.0);
+#endif
+        }
+    }
+}
+
+void stageB(const uint kb, const uint j0) {
+    const uint n = TID;   // BN == WG == 64: one output pixel per thread
+    const uint pix = j0 + n;
+    if (pix >= p.NPQ) {
+        [[unroll]] for (uint kk = 0; kk < KSTEP; ++kk) {
+            smem[B_BASE + n * BST + kk] = float16_t(0.0);
+        }
+        return;
+    }
+    const uint b  = fastdiv(pix, p.OWOHmp, p.OWOHL);
+    const uint r  = pix - b * p.OW * p.OH;
+    const uint oy = fastdiv(r, p.OWmp, p.OWL);
+    const uint ox = r - oy * p.OW;
+    if (EXACT != 0u) {
+        const uint base = p.src_offset + b * p.nb13 + oy * KH * p.nb11 + ox * KW;
+        [[unroll]] for (uint kk = 0; kk < KSTEP; ++kk) {
+            const uint k = kb + kk;
+            float16_t v = float16_t(0.0);
+            if (k < p.K) {
+                const uint c  = k / TAPS;
+                const uint t  = k - c * TAPS;
+                const uint kh = t / KW;
+                const uint kw = t - kh * KW;
+                v = float16_t(src[base + c * p.nb12 + kh * p.nb11 + kw]);
+            }
+            smem[B_BASE + n * BST + kk] = v;
+        }
+    } else {
+        const int iy0 = int(oy * p.s1) - int(p.p1);
+        const int ix0 = int(ox * p.s0) - int(p.p0);
+        const int ih  = int(p.IH);
+        const int iw  = int(p.IW);
+        const uint base = p.src_offset + b * p.nb13;
+        [[unroll]] for (uint kk = 0; kk < KSTEP; ++kk) {
+            const uint k = kb + kk;
+            float16_t v = float16_t(0.0);
+            if (k < p.K) {
+                const uint c  = k / TAPS;
+                const uint t  = k - c * TAPS;
+                const uint kh = t / KW;
+                const uint kw = t - kh * KW;
+                const int iy = iy0 + int(kh * p.d1);
+                const int ix = ix0 + int(kw * p.d0);
+                if (iy >= 0 && iy < ih && ix >= 0 && ix < iw) {
+                    v = float16_t(src[base + c * p.nb12 + uint(iy) * p.nb11 + uint(ix)]);
+                }
+            }
+            smem[B_BASE + n * BST + kk] = v;
+        }
+    }
+}
+
+void main() {
+    const uint k0 = gl_WorkGroupID.x * TM;
+    const uint pt = gl_WorkGroupID.y + gl_WorkGroupID.z * 512u;
+    const uint j0 = pt * BN;
+    if (j0 >= p.NPQ) {
+        return;
+    }
+
+    coopmat<float16_t, gl_ScopeSubgroup, TM, BN, gl_MatrixUseAccumulator> acc;
+    acc = coopmat<float16_t, gl_ScopeSubgroup, TM, BN, gl_MatrixUseAccumulator>(0.0);
+
+    [[dont_unroll]] for (uint kb = 0; kb < p.K; kb += KSTEP) {
+        barrier();
+        stageA(kb, k0);
+        stageB(kb, j0);
+        barrier();
+        coopmat<float16_t, gl_ScopeSubgroup, TM, KSTEP, gl_MatrixUseA> a;
+        coopmat<float16_t, gl_ScopeSubgroup, KSTEP, BN, gl_MatrixUseB> b;
+        coopMatLoad(a, smem, 0, AST, gl_CooperativeMatrixLayoutRowMajor);
+        coopMatLoad(b, smem, B_BASE, BST, gl_CooperativeMatrixLayoutColumnMajor);
+        acc = coopMatMulAdd(a, b, acc);
+    }
+
+    barrier();
+    coopMatStore(acc, smem, 0, OS, gl_CooperativeMatrixLayoutRowMajor);
+    barrier();
+
+    const uint n = TID;
+    const uint pix = j0 + n;
+    if (pix >= p.NPQ) {
+        return;
+    }
+    const uint b  = fastdiv(pix, p.OWOHmp, p.OWOHL);
+    const uint r  = pix - b * p.OW * p.OH;
+    const uint oy = fastdiv(r, p.OWmp, p.OWL);
+    const uint ox = r - oy * p.OW;
+    const uint out_base = p.dst_offset + (b * p.OC + k0) * p.nb2 + oy * p.nb1 + ox;
+    const uint rows = k0 < p.OC ? min(TM, p.OC - k0) : 0u;
+    for (uint m = 0; m < rows; ++m) {
+        dst[out_base + m * p.nb2] = float(smem[m * OS + n]);
+    }
+}

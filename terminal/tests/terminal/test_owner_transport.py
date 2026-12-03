@@ -6,8 +6,8 @@ listener and the state-file validation are ordinary Python and can be tested any
 platform branch is not left unverified until someone has a Windows machine.
 
 What is NOT tested here, and cannot be, is whether a Windows named pipe with an owner-only ACL
-behaves as intended — because that implementation does not exist yet. `history/docs/work/IMPLEMENTATION_STATUS.md`
-records that as the honest difference between the platforms rather than pretending the loopback
+behaves as intended — because that implementation does not exist yet. The integration notes
+record that as the honest difference between the platforms rather than pretending the loopback
 transport is equivalent to it.
 """
 
@@ -20,7 +20,6 @@ import stat
 import sys
 import tempfile
 import threading
-import time
 import unittest
 from pathlib import Path
 

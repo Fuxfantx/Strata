@@ -4,7 +4,7 @@
     python tools/test_strata_gguf.py --freeze        rewrite tools/strata_gguf_digests.json from gguf-py's outputs (needs gguf-py)
 
 What is proven:
-  * tools/strata_quant_tables.py is exactly what tools/gen_strata_quant_tables.py makes from the GGUF reference tables;
+  * tools/strata_quant_tables.py is the frozen copy of the GGUF reference tables (tools/strata_quants.py and the pack tools read it);
   * the type table agrees with tools/gguf_reader.py and (when it is available) with gguf-py;
   * with llama.cpp's gguf-py (third_party/strata-gguf-py, or $STRATA_GGUF_PY): every dequantizer and quantizer gives bit-identical results
     on random and edge-case blocks, the writer produces byte-identical files, and the reader gives the same fields and tensors;
@@ -31,7 +31,6 @@ import numpy as np
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 sys.path.insert(0, str(HERE))
-import gen_strata_quant_tables as GEN  # noqa: E402
 import gguf_reader as GR  # noqa: E402
 import strata_gguf as SG  # noqa: E402
 import strata_quants as SQ  # noqa: E402
@@ -141,10 +140,6 @@ def outputs(lib) -> dict:
 
 
 class Tables(unittest.TestCase):
-    def test_generated_tables_are_current(self):
-        self.assertEqual((HERE / "strata_quant_tables.py").read_text(encoding="utf-8"), GEN.render(),
-                         "tools/strata_quant_tables.py is stale: python tools/gen_strata_quant_tables.py")
-
     def test_the_type_tables_agree(self):
         for t, (bs, ts) in SG.GGML_QUANT_SIZES.items():
             if t.name in SQ.BLOCK:
@@ -363,7 +358,7 @@ class Container(unittest.TestCase):
                 self.assertTrue(np.array_equal(np.asarray(a.data).view(np.uint8), np.asarray(b.data).view(np.uint8)), a.name)
 
     def test_the_slim_copy_loop_is_the_same(self):
-        """tools/nvfp4_local_pack.py cmd_slim: every KV and every tensor of a file copied through reader + writer"""
+        """The pack preparation's slim step: every KV and every tensor of a file copied through reader + writer"""
         with tmpdir() as d:
             src = Path(d) / "src.gguf"
             write_sample(SG, src)

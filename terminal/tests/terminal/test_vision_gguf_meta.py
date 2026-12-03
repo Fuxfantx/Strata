@@ -1,5 +1,8 @@
-"""The Gyro sizes read pictures.  (The GGUF with tensor types llama.cpp does not know, TQK6 / TQK7, opening for its header is checked in
-tools/vision/own/test_gguf_geometry.cpp, section 1b; the llama.cpp based test program for it was removed with third_party/strata-llama.)"""
+"""The models that carry a picture reader describe it in setup's catalogue: `setup.MODELS` and the family entry say "vision": True.
+
+The reader itself is the engine component's `strata-vision` (port/engine/strata-vision.cpp, llama.cpp's mtmd on an mmproj file),
+so this checks the catalogue only: the Gyro sizes must read pictures, and they must be the sizes setup installs.
+"""
 
 import unittest
 

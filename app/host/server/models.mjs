@@ -20,7 +20,7 @@ import { CONTEXT_TOKENS, VARIANTS, downloadUrl, footprint, localModels, refreshL
 export const REAL = process.env.STRATA_REAL_ENGINE === '1';
 import { MODELS_DIR, diskFreeGb, get as getStore, update } from './store.mjs';
 import * as supervisor from './supervisor.mjs';
-import { EventHub, nowIso, round, uid } from './util.mjs';
+import { nowIso, round, uid } from './util.mjs';
 import { locateModelFile } from './model-files.mjs';
 
 /** In-memory runtime state that never needs persisting. */

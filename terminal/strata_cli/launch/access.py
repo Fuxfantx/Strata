@@ -320,10 +320,6 @@ def options(port: int, *, tunnel_url: str | None = None, listen: str | None = No
     return out
 
 
-def option_for(kind: str, port: int) -> AccessOption:
-    return next(o for o in options(port) if o.kind == kind)
-
-
 def missing_helper(kind: str) -> str | None:
     """Plain words about what to install before this access kind works, or None when it is ready."""
     if kind == "cloudflare" and not find_cloudflared():
@@ -490,8 +486,14 @@ def tunnel_info(name: str) -> dict | None:
         state = json.loads(_tunnel_state(name).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
+    if not isinstance(state, dict):
+        return None
+    try:
+        pid = int(state.get("pid", 0))
+    except (TypeError, ValueError):
+        return None                                  # a damaged state file is no tunnel of ours (never a crash in a launch)
     from strata_control import procs
-    if isinstance(state, dict) and procs.is_same(int(state.get("pid", 0)), state.get("token") or "", state.get("cmd")):
+    if procs.is_same(pid, state.get("token") or "", state.get("cmd")):
         return state
     return None
 

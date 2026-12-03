@@ -23,7 +23,20 @@ WINDOWS = os.name == "nt"
 HERE = components.host_platform()
 #: the PC the fake engine packages below are built for: a CUDA package is only read on a PC that takes CUDA, and a Mac
 #: takes Metal, so the start tests speak about a Linux PC instead of the machine running them.
-PC = "linux-x86_64" if HERE == "macos-arm64" else HERE
+PC = {"macos-arm64": "linux-x86_64", "windows-arm64": "windows-x86_64"}.get(HERE, HERE)
+
+
+def setUpModule():
+    """The package rules below are about CUDA: point the resolver's platform probe at a PC that takes it."""
+    global _PC_PATCH
+    _PC_PATCH = mock.patch.object(ec, "host_platform", return_value=PC) if PC != HERE else None
+    if _PC_PATCH is not None:
+        _PC_PATCH.start()
+
+
+def tearDownModule():
+    if _PC_PATCH is not None:
+        _PC_PATCH.stop()
 EXE = "strata.exe" if WINDOWS else "strata"
 LIB = "cudart64_13.dll" if WINDOWS else "libcudart.so.13"
 
@@ -52,14 +65,14 @@ class Manifest(unittest.TestCase):
     def package(self, **kw):
         args = dict(archs=("sm_86", "compute_89"), min_driver={"nvidia": "580.65"}, build_id="abc123-cuda13.0")
         args.update(kw)
-        return package_engine.build(self.src, "cuda", "0.1.45", HERE, self.out, **args)
+        return package_engine.build(self.src, "cuda", "0.1.45", PC, self.out, **args)
 
     def test_the_packager_writes_every_field_the_plan_asks_for(self):
         folder = self.package()
         data = json.loads((folder / ec.MANIFEST).read_text())
         self.assertEqual(data["schema_version"], 2)
         self.assertEqual((data["id"], data["name"], data["version"]), ("strata-engine", "strata-engine", "0.1.45"))
-        self.assertEqual((data["platform"], data["backend"]), (HERE, "cuda"))
+        self.assertEqual((data["platform"], data["backend"]), (PC, "cuda"))
         self.assertEqual(data["archs"], ["sm_86", "compute_89"])
         self.assertEqual(data["min_driver"], {"nvidia": "580.65"})
         self.assertEqual(data["build_id"], "abc123-cuda13.0")

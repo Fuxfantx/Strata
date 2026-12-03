@@ -20,7 +20,7 @@ import importlib.util  # noqa: E402
 ROOT = Path(__file__).resolve().parents[1]
 NOISE = ROOT / "tools" / "image" / "sdcpp_noise"
 _spec = importlib.util.spec_from_file_location("strata_sdcpp_noise_apply_test", NOISE / "apply.py")
-A = importlib.util.module_from_spec(_spec)             # not "import apply": sdcpp_native has an apply.py too
+A = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(A)
 
 # the lines of src/pipeline/diffusion_engine.cpp at the pinned commit that apply.py edits, with their neighbours

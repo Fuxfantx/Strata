@@ -1,0 +1,70 @@
+{
+  "version": 1,
+  "note": "Cases for port/tools/layout_kernel_report.py. Tensor cases name real tensors in the current Hy4 pack; the wrapper resolves their codes and <name>.scale offsets from the GGUF header and refuses a tensor whose shape or scale plane does not match. Routed-expert (--ids) cases use the pack's real geometry but synthetic codes, because hy4c-probe refuses --from-file together with --ids.",
+  "hy4c": [
+    {
+      "name": "csq8 real blk.0.attn_q_a.weight",
+      "type": "csq8",
+      "tensor": "blk.0.attn_q_a.weight",
+      "n": 1
+    },
+    {
+      "name": "csq8 real blk.0.attn_q_b.weight",
+      "type": "csq8",
+      "tensor": "blk.0.attn_q_b.weight",
+      "n": 1
+    },
+    {
+      "name": "csq8 real blk.0.attn_kv_a_mqa.weight",
+      "type": "csq8",
+      "tensor": "blk.0.attn_kv_a_mqa.weight",
+      "n": 1
+    },
+    {
+      "name": "csq4 expert matvec 160 slots",
+      "type": "csq4",
+      "ids": true,
+      "k": 1536,
+      "m": 1536,
+      "experts": 160,
+      "use": 16,
+      "act_rows": 1,
+      "n": 1,
+      "repeat": 300
+    },
+    {
+      "name": "vq4_128 expert matvec 160 slots",
+      "type": "vq4_128",
+      "ids": true,
+      "k": 1536,
+      "m": 1536,
+      "experts": 160,
+      "use": 16,
+      "act_rows": 1,
+      "n": 1,
+      "repeat": 300
+    },
+    {
+      "name": "vq4_64 expert matvec 192 slots",
+      "type": "vq4_64",
+      "ids": true,
+      "k": 1536,
+      "m": 1536,
+      "experts": 192,
+      "use": 16,
+      "act_rows": 1,
+      "n": 1,
+      "repeat": 300
+    }
+  ],
+  "attention": [
+    {
+      "name": "tiled attention f16 cache",
+      "args": ["--case", "all", "--kv", "f16"]
+    },
+    {
+      "name": "tiled attention q4_0 cache",
+      "args": ["--case", "all", "--kv", "q4_0"]
+    }
+  ]
+}

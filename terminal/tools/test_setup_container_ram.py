@@ -6,7 +6,6 @@ trees in a temporary folder; no container needed.
 """
 from __future__ import annotations
 
-import os
 import sys
 import tempfile
 import unittest

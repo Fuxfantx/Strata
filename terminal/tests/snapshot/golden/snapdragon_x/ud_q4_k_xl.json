@@ -1,0 +1,420 @@
+{
+ "machine": "snapdragon_x",
+ "set": "ud_q4_k_xl",
+ "entries": {
+  "setup": {
+   "entry": "setup",
+   "command": "strata setup --family unsloth --model UD-Q4_K_XL --yes --no-start",
+   "inputs": {
+    "family": "unsloth",
+    "model": "UD-Q4_K_XL",
+    "ram_gb": 16.0,
+    "gpu": {
+     "arch": "None",
+     "count": 1,
+     "dedicated_gb": 0.0,
+     "index": 0,
+     "name": "Qualcomm Adreno X1-85",
+     "shared_gb": 10.0,
+     "uma": true,
+     "vram_gb": 10.0
+    },
+    "context": 32768,
+    "kv": "int8",
+    "vision": "cpu",
+    "low_ram": false,
+    "resident": false,
+    "ram_budget_gib": 8,
+    "in_budget": true,
+    "engine_version": "0.2.12"
+   },
+   "config_file": {
+    "exe": "<ROOT>/engine/strata.exe",
+    "args": [
+     "--pack",
+     "<ROOT>/data/packs/ud_q4_k_xl",
+     "--native",
+     "<ROOT>/data/models/UD-Q4_K_XL/Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00003.gguf",
+     "--expert-profile",
+     "<REPO>/data/expert-profile.bin",
+     "--expert-cache",
+     "auto",
+     "--prefill",
+     "auto",
+     "--spec",
+     "4",
+     "--spec-min-p",
+     "0.5",
+     "--mtp",
+     "<ROOT>/data/mtp/rt",
+     "--max-context",
+     "32768",
+     "--kv",
+     "int8",
+     "--resident-budget-gib",
+     "8",
+     "--vision"
+    ],
+    "cwd": "<REPO>",
+    "tokenizer": "<ROOT>/data/packs/ud_q4_k_xl/tokenizer",
+    "model_name": "qwen3.8-flash-next-unsloth-ud-q4_k_xl",
+    "log": "<REPO>/strata-unsloth-ud-q4_k_xl.log",
+    "lib_dirs": [],
+    "port": 8080,
+    "env": {
+     "STRATA_ROUTE_TAIL_SKIP": "0"
+    },
+    "vision": {
+     "exe": "<ROOT>/engine/strata-vision.exe",
+     "mmproj": "<ROOT>/data/models/mmproj-Qwen3.8-Flash-Next-BF16.gguf",
+     "model": "<ROOT>/data/models/UD-Q4_K_XL/Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00003.gguf",
+     "gpu": false,
+     "max_tokens": 300,
+     "threads": 8
+    }
+   },
+   "engine": {
+    "exe": "<ROOT>/engine/strata.exe",
+    "argv": [
+     "--pack",
+     "<ROOT>/data/packs/ud_q4_k_xl",
+     "--native",
+     "<ROOT>/data/models/UD-Q4_K_XL/Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00003.gguf",
+     "--expert-profile",
+     "<REPO>/data/expert-profile.bin",
+     "--expert-cache",
+     "auto",
+     "--prefill",
+     "auto",
+     "--spec",
+     "4",
+     "--spec-min-p",
+     "0.5",
+     "--mtp",
+     "<ROOT>/data/mtp/rt",
+     "--max-context",
+     "32768",
+     "--kv",
+     "int8",
+     "--resident-budget-gib",
+     "8",
+     "--vision"
+    ],
+    "env_set": {
+     "GGML_NO_BACKTRACE": "1",
+     "STRATA_ROUTE_TAIL_SKIP": "0"
+    },
+    "notes": []
+   },
+   "setup_says": [
+    "[ok] The expert cache is sized from the graphics memory (carve-out + shared), not from the RAM.",
+    "tip: on a PC with 16 GB of RAM, \"env\": {\"STRATA_RESIDENT_HEADROOM_GIB\": \"6\"} in the config kept decode speed in a community benchmark and left the system 2 GiB more (#834); the default is 4"
+   ]
+  },
+  "launch": {
+   "entry": "launch",
+   "command": "strata launch --model UD-Q4_K_XL --yes --no-tui --context 32768",
+   "fetches": [],
+   "setup_args": [
+    "--yes",
+    "--no-start",
+    "--family",
+    "unsloth",
+    "--model",
+    "UD-Q4_K_XL",
+    "--context",
+    "32768",
+    "--vision",
+    "cpu",
+    "--data-dir",
+    "<ROOT>/data"
+   ],
+   "config_file": {
+    "exe": "<ROOT>/engine/strata",
+    "args": [
+     "--pack",
+     "<ROOT>/data/packs/ud_q4_k_xl",
+     "--native",
+     "<ROOT>/data/models/UD-Q4_K_XL/Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00003.gguf",
+     "--expert-profile",
+     "<REPO>/data/expert-profile.bin",
+     "--expert-cache",
+     "auto",
+     "--prefill",
+     "auto",
+     "--spec",
+     "4",
+     "--spec-min-p",
+     "0.5",
+     "--mtp",
+     "<ROOT>/data/mtp/rt",
+     "--max-context",
+     "32768",
+     "--kv",
+     "int8",
+     "--resident-budget-gib",
+     "24",
+     "--prompt-cache-spread"
+    ],
+    "cwd": "<REPO>",
+    "tokenizer": "<ROOT>/data/packs/ud_q4_k_xl/tokenizer",
+    "model_name": "qwen3.8-flash-next-unsloth-ud-q4_k_xl",
+    "log": "<ROOT>/<STATE>/launch/ud-q4_k_xl-32k.engine.log",
+    "lib_dirs": [],
+    "port": 8080,
+    "backend": "vulkan",
+    "host": "127.0.0.1",
+    "open_browser": false,
+    "engine_ready_s": 1230,
+    "args_derived": "=args",
+    "args_written": "=args"
+   },
+   "engine": {
+    "exe": "<ROOT>/engine/strata",
+    "argv": [
+     "--pack",
+     "<ROOT>/data/packs/ud_q4_k_xl",
+     "--native",
+     "<ROOT>/data/models/UD-Q4_K_XL/Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00003.gguf",
+     "--expert-profile",
+     "<REPO>/data/expert-profile.bin",
+     "--expert-cache",
+     "auto",
+     "--prefill",
+     "auto",
+     "--spec",
+     "4",
+     "--spec-min-p",
+     "0.5",
+     "--mtp",
+     "<ROOT>/data/mtp/rt",
+     "--max-context",
+     "32768",
+     "--kv",
+     "int8",
+     "--resident-budget-gib",
+     "24",
+     "--prompt-cache-spread"
+    ],
+    "env_set": {
+     "GGML_NO_BACKTRACE": "1",
+     "STRATA_ROUTE_TAIL_SKIP": "0"
+    },
+    "notes": []
+   }
+  },
+  "app_plain": {
+   "entry": "app_plain",
+   "command": "plain Load unsloth-ud-q4_k_xl",
+   "fetches": [],
+   "control_calls": [
+    {
+     "call": "draftingPlan",
+     "mode": null,
+     "noSplit": false,
+     "result": {
+      "needed": false,
+      "choice": "mtp",
+      "drafter": "mtp",
+      "gb": 0,
+      "line": "Drafting: MTP",
+      "note": "",
+      "split": false,
+      "mtp_needed": false,
+      "mtp_here": true
+     }
+    },
+    {
+     "call": "saveProfile"
+    },
+    {
+     "call": "start"
+    }
+   ],
+   "config_file": {
+    "exe": "<ROOT>/engine/strata",
+    "args": [
+     "--pack",
+     "<ROOT>/data/packs/ud_q4_k_xl",
+     "--native",
+     "<ROOT>/data/models/UD-Q4_K_XL/Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00003.gguf",
+     "--expert-profile",
+     "<REPO>/data/expert-profile.bin",
+     "--expert-cache",
+     "auto",
+     "--prefill",
+     "auto",
+     "--spec",
+     "4",
+     "--spec-min-p",
+     "0.5",
+     "--mtp",
+     "<ROOT>/data/mtp/rt",
+     "--max-context",
+     "32768",
+     "--kv",
+     "int8",
+     "--resident-budget-gib",
+     "24",
+     "--prompt-cache-spread"
+    ],
+    "cwd": "<REPO>",
+    "tokenizer": "<ROOT>/data/packs/ud_q4_k_xl/tokenizer",
+    "model_name": "qwen3.8-flash-next-unsloth-ud-q4_k_xl",
+    "log": "<ROOT>/install/strata-unsloth-ud-q4_k_xl.log",
+    "lib_dirs": [],
+    "port": 18500,
+    "backend": "vulkan",
+    "host": "127.0.0.1",
+    "open_browser": false,
+    "mcp": {},
+    "fit_max_tokens": true,
+    "aliases": [
+     "unsloth-ud-q4_k_xl"
+    ],
+    "api_key": "<KEY>",
+    "engine_ready_s": 946
+   },
+   "engine": {
+    "exe": "<ROOT>/engine/strata",
+    "argv": [
+     "--pack",
+     "<ROOT>/data/packs/ud_q4_k_xl",
+     "--native",
+     "<ROOT>/data/models/UD-Q4_K_XL/Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00003.gguf",
+     "--expert-profile",
+     "<REPO>/data/expert-profile.bin",
+     "--expert-cache",
+     "auto",
+     "--prefill",
+     "auto",
+     "--spec",
+     "4",
+     "--spec-min-p",
+     "0.5",
+     "--mtp",
+     "<ROOT>/data/mtp/rt",
+     "--max-context",
+     "32768",
+     "--kv",
+     "int8",
+     "--resident-budget-gib",
+     "24",
+     "--prompt-cache-spread"
+    ],
+    "env_set": {
+     "GGML_NO_BACKTRACE": "1",
+     "STRATA_ROUTE_TAIL_SKIP": "0"
+    },
+    "notes": []
+   }
+  },
+  "app_models": {
+   "entry": "app_models",
+   "command": "Models screen: Load unsloth-ud-q4_k_xl with Drafting = Auto",
+   "fetches": [],
+   "control_calls": [
+    {
+     "call": "draftingPlan",
+     "mode": "auto",
+     "noSplit": false,
+     "result": {
+      "needed": false,
+      "choice": "mtp",
+      "drafter": "mtp",
+      "gb": 0,
+      "line": "Drafting: MTP",
+      "note": "",
+      "split": false,
+      "mtp_needed": false,
+      "mtp_here": true
+     }
+    },
+    {
+     "call": "saveProfile"
+    },
+    {
+     "call": "start"
+    }
+   ],
+   "config_file": {
+    "exe": "<ROOT>/engine/strata",
+    "args": [
+     "--pack",
+     "<ROOT>/data/packs/ud_q4_k_xl",
+     "--native",
+     "<ROOT>/data/models/UD-Q4_K_XL/Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00003.gguf",
+     "--expert-profile",
+     "<REPO>/data/expert-profile.bin",
+     "--expert-cache",
+     "auto",
+     "--prefill",
+     "auto",
+     "--spec",
+     "4",
+     "--spec-min-p",
+     "0.5",
+     "--mtp",
+     "<ROOT>/data/mtp/rt",
+     "--max-context",
+     "32768",
+     "--kv",
+     "int8",
+     "--resident-budget-gib",
+     "24",
+     "--prompt-cache-spread"
+    ],
+    "cwd": "<REPO>",
+    "tokenizer": "<ROOT>/data/packs/ud_q4_k_xl/tokenizer",
+    "model_name": "qwen3.8-flash-next-unsloth-ud-q4_k_xl",
+    "log": "<ROOT>/install/strata-unsloth-ud-q4_k_xl.log",
+    "lib_dirs": [],
+    "port": 18500,
+    "backend": "vulkan",
+    "host": "127.0.0.1",
+    "open_browser": false,
+    "drafting": "auto",
+    "mcp": {},
+    "fit_max_tokens": true,
+    "aliases": [
+     "unsloth-ud-q4_k_xl"
+    ],
+    "api_key": "<KEY>",
+    "engine_ready_s": 946
+   },
+   "engine": {
+    "exe": "<ROOT>/engine/strata",
+    "argv": [
+     "--pack",
+     "<ROOT>/data/packs/ud_q4_k_xl",
+     "--native",
+     "<ROOT>/data/models/UD-Q4_K_XL/Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00003.gguf",
+     "--expert-profile",
+     "<REPO>/data/expert-profile.bin",
+     "--expert-cache",
+     "auto",
+     "--prefill",
+     "auto",
+     "--spec",
+     "4",
+     "--spec-min-p",
+     "0.5",
+     "--mtp",
+     "<ROOT>/data/mtp/rt",
+     "--max-context",
+     "32768",
+     "--kv",
+     "int8",
+     "--resident-budget-gib",
+     "24",
+     "--prompt-cache-spread"
+    ],
+    "env_set": {
+     "GGML_NO_BACKTRACE": "1",
+     "STRATA_ROUTE_TAIL_SKIP": "0"
+    },
+    "notes": []
+   }
+  }
+ }
+}

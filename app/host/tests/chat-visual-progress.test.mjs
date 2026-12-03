@@ -20,7 +20,9 @@ async function loadTs(relPath) {
 
 globalThis.window ??= globalThis;
 globalThis.localStorage ??= { getItem: () => null, setItem: () => {} };
-globalThis.navigator ??= { language: 'en' };
+// Node 24 has its own `navigator` (the computer's locale); the store opens a first start in that language. This contract is the English text,
+// so the page is told the computer is English before the store is loaded (a CI machine with another locale would otherwise translate it).
+Object.defineProperty(globalThis, 'navigator', { value: { language: 'en', languages: ['en'] }, configurable: true });
 
 test('AGENT_PROMPT discourages single-tool filler narration and promotes todo_write stages within length cap', () => {
   assert.ok(AGENT_PROMPT.length < 1600, `AGENT_PROMPT must stay <1600 chars, got ${AGENT_PROMPT.length}`);

@@ -66,8 +66,8 @@ class EveryFileIsPinned(unittest.TestCase):
 
     def test_every_shard_of_every_choice(self):
         for fam_name, fam in {**setup.FAMILIES, **setup.OWN_PATH_FAMILIES}.items():
-            if fam.get("ready"):                       # ready-made packs: pinned file by file (ready_files)
-                continue
+            if fam.get("import_only"):                 # a pack the person already has: nothing is downloaded, so
+                continue                               # there is no file of ours to pin
             for model in (setup.MODELS if fam_name in setup.FAMILIES else fam["models"]):
                 if fam_name in setup.FAMILIES and fam_name not in setup.MODELS[model].get("families", ("qwen", "swift")):
                     continue
@@ -80,14 +80,20 @@ class EveryFileIsPinned(unittest.TestCase):
 
     def test_the_picture_reader_of_every_family(self):
         for name, fam in {**setup.FAMILIES, **setup.OWN_PATH_FAMILIES}.items():
-            with self.subTest(family=name):
-                self.pinned(fam["mmproj_hf"] + fam["mmproj"])
+            if fam.get("import_only"):                 # its image encoder comes with the pack, not from a download
+                continue
+            readers = ({d.get("mmproj") or fam.get("mmproj") for d in fam["models"].values()}
+                       if fam.get("models") and all(isinstance(d, dict) for d in fam["models"].values()) else {fam.get("mmproj")})
+            for reader in readers - {None}:
+                with self.subTest(family=name, reader=reader):
+                    self.pinned(fam["mmproj_hf"] + reader)
 
-    def test_the_nvfp4_packs_still_pin_their_files(self):
-        for model in setup.MODELS:
-            if setup.MODELS[model].get("repo"):
-                for f in setup.ready_files(model):
-                    self.assertRegex(f[5], HEX)
+    def test_a_pack_family_names_a_repository_on_every_host_it_supports(self):
+        for name, fam in setup.PACK_FAMILIES.items():
+            for size, d in fam["sizes"].items():
+                sources = d.get("sources") or {}
+                self.assertTrue(sources, f"{name} {size}")
+                self.assertTrue(all(repo for repo in sources.values()), f"{name} {size}")
 
     def test_every_pin_is_well_formed_and_every_repository_is_pinned(self):
         for repo, files in setup.REPO_PINS.items():
@@ -99,9 +105,9 @@ class EveryFileIsPinned(unittest.TestCase):
                     self.assertRegex(sha, HEX)
 
     def test_known_values(self):
-        # the Hub's LFS pointers; the picture reader is the same file the NVFP4 family already pinned
+        # the Hub's LFS pointers; the picture reader is the original's file, pinned once in ISTA_FILES
         self.assertEqual(setup.file_pin(pinned_url("mmproj-Qwen3.8-Flash-Next-BF16.gguf")),
-                         setup.FAMILIES["nvfp4"]["mmproj_sha256"])
+                         setup.ISTA_FILES["mmproj-Qwen3.8-Flash-Next-BF16.gguf"])
         self.assertEqual(setup.file_pin(pinned_url("Q2_0/Qwen3.8-Flash-Next-GSQ-RCO-Q2_0-00001-of-00002.gguf")),
                          (37623740192, "69820c02ec7d0b45ef2ebb19d6620299db749fe2aded7f39f93c6b88b199b720"))
         # the n-gram table is one file for the four sizes and the Coder
@@ -243,21 +249,17 @@ class InstalledModelsNeedNoNetwork(unittest.TestCase):
         # the rule exact for everything else.
         # strata_control/pictures.py names the host for the picture-reader files that Load fetches when Read pictures is on and the files
         # are missing: its download calls acquisition.require first (refused under STRATA_NO_ACQUIRE, so a start or a server never reaches it).
+        # Only a line some file really contains is listed: entries left from modules that are not in this tree are dropped
+        # rather than kept here (a line nothing holds can never match, so it only hides the next real exception).
         harmless = ('MODEL_CARD_URL = "https://huggingface.co/Qwen/Qwen3.8-Flash-Next"',
+                    'https://huggingface.co/tencent/Hy4-flash/blob/main/LICENSE',   # import_families.py: the license link, nothing opens it
                     'BASE_URL = f"https://huggingface.co/{REPO}/resolve/{REVISION}/"',
                     'https://huggingface.co/nazeshinjite/Qwen3.8-Flash-Next-DFlash2-GGUF',   # the credit link in drafting.py's comment and drafting_fetch.py's docstring (nothing opens it)
                     'HF_DEFAULT = "https://huggingface.co"',
                     'base = (endpoint if endpoint is not None else (os.environ.get("HF_ENDPOINT") or "").strip().rstrip("/") or HF_DEFAULT)',
-                    'TOKENIZER_HF_BASE = "https://huggingface.co/tencent/Hy4-flash/resolve/main"',  # hy4_family.py tokenizer_sources (used by setup/fetch behind acquisition.require)
-                    'return f"https://huggingface.co/{repo}/resolve/{revision}"',   # inkling_family.hf_base (0.2.23): the pinned-commit addresses of the Inkling downloads, only setup.py opens them (behind acquisition.require)
-                    'DFLASH2_URL = f"https://huggingface.co/incoai/Inkling-2-Mini-DFlash2/resolve/{DFLASH2_COMMIT}/model.safetensors"',   # inkling_family.py: the pinned DFlash 2 file, only setup.py opens it (behind acquisition.require)
-                    'MTP_BASE = f"https://huggingface.co/thinkingmachines/Inkling-2-Mini/resolve/{MTP_COMMIT}"',   # inkling_family.py: the pinned drafter source, only setup.py opens it (behind acquisition.require)  # inkling_family.py comment (nothing opens it)
                     '"""True when `hostname` is Hugging Face (huggingface.co / hf.co) or the configured HF_ENDPOINT host."""',  # transfer.py _hf_host() host check for HF_TOKEN scoping (opens nothing)
                     'if h == "huggingface.co" or h.endswith(".huggingface.co") or h == "hf.co" or h.endswith(".hf.co"):',
-                    'ep = (env.get("HF_ENDPOINT") or "").strip()',
-                    # inkling_family._own_url: the address of OUR planned DFlash 2 copy (strata-engine/Inkling-2-Mini-DFlash2 at a pinned commit; empty until the upload and the
-                    # owner's choice). Like DFLASH2_URL above it is only read by setup's and `strata drafting fetch`'s download, behind acquisition.require.
-                    'return f"https://huggingface.co/{DFLASH2_REPO}/resolve/{DFLASH2_OWN_COMMIT}/{file}" if (DFLASH2_OWN_COMMIT and DFLASH2_OWN_COPY == kind) else ""')
+                    'ep = (env.get("HF_ENDPOINT") or "").strip()')
         found = []
         for folder in ("strata_cli", "serve", "strata_control"):
             for p in (ROOT / folder).rglob("*.py"):

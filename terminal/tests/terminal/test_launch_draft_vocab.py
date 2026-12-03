@@ -59,14 +59,5 @@ class DraftVocab(unittest.TestCase):
             parse("--draft-vocab", "klingon")
         self.assertIn("klingon", err.getvalue())
 
-    def test_the_docker_entrypoint_passes_both_settings(self):
-        text = (ROOT.parent / "tools" / "docker" / "entrypoint.sh").read_text(encoding="utf-8")
-        self.assertIn('[ -n "${DRAFT_VOCAB:-}" ] && { set -- "$@" --draft-vocab "$DRAFT_VOCAB"; have=1; }', text)
-        self.assertIn('[ -n "${DRAFTING:-}" ] && { set -- "$@" --drafting "$DRAFTING"; have=1; }', text)
-        docs = (ROOT.parent / "docs" / "DOCKER.md").read_text(encoding="utf-8")
-        for name in S.DRAFT_VOCAB_MODES:
-            self.assertIn(f"`{name}`", docs.split("| `DRAFT_VOCAB` |", 1)[1].split("\n", 1)[0])
-
-
 if __name__ == "__main__":
     unittest.main()

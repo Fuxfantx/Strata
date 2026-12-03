@@ -10,7 +10,6 @@ const engineState = {
   startedAt: null,
   uptimeSec: 0,
   version: 'strata-engine 0.1.0',
-  backend: 'metal',
   timer: null,
 };
 
@@ -27,11 +26,10 @@ export function init(hub) {
   engineState.timer.unref?.();
 }
 
-export function markRunning(backend) {
+export function markRunning() {
   engineState.running = true;
   engineState.startedAt = nowIso();
   engineState.uptimeSec = 0;
-  if (backend) engineState.backend = backend;
 }
 
 export function markStopped() {
@@ -217,7 +215,7 @@ export async function restart() {
       config: { beginner: s.beginner, expert: params(), serving: s.serving, layerCount: v.layerCount },
       hardware: hw,
     });
-    markRunning(hw.accelerator.backend);
+    markRunning();
   } catch (err) {
     hubRef?.send('log', { level: 'error', message: `Restart failed: ${err.message}`, at: nowIso() });
     markStopped();
@@ -310,8 +308,4 @@ export async function exportConfig() {
     beginner: s.beginner,
     expert: Object.fromEntries(params().map((p) => [p.id, p.value])),
   };
-}
-
-export function engineInfo() {
-  return { ...engineState, timer: undefined };
 }

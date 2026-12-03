@@ -27,6 +27,10 @@ class NoServer(unittest.TestCase):
                          "use its profile launch-<preset> (see strata profile list), or set the port: strata profile set bench1 port=N.")
 
     def test_the_run_refuses_with_the_address(self):
+        try:
+            B.load_corpus()
+        except B.CorpusError:
+            self.skipTest("the standard benchmark's prompt files are not present")
         with tempfile.TemporaryDirectory() as tmp:
             with self.assertRaises(ProfileError) as cm:
                 B.run(Silent(), Path(tmp) / "out", profile="bench1")

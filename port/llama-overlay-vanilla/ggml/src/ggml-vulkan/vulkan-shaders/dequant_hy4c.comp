@@ -1,0 +1,73 @@
+#version 450
+
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+
+// Codes-only Hy4c block to f16.  One invocation writes one value; the block is 512 weights and the code payload is
+// bit-packed LSB-first, matching hy4c_unpack() in ggml-quants.c.
+layout(local_size_x = 256) in;
+
+layout(binding = 0) readonly buffer A { uint codes[]; };
+layout(binding = 1) readonly buffer S { float scale[]; };
+layout(binding = 2) readonly buffer C { float codebook[]; };
+layout(binding = 3) writeonly buffer D { float16_t outv[]; };
+
+#ifdef PARAM_BLOCK_ENABLED
+layout(binding = 12, std430) readonly buffer P {
+#else
+layout(push_constant) uniform P {
+#endif
+    uint rows;
+    uint per_row;
+    uint y;
+    uint z;
+    uint n;
+} p;
+
+#if defined(CSQ8)
+#define CODE_BITS 3u
+#define CB_OFFSET 0u
+#define BLOCK_WORDS 48u
+#define VECTOR 0
+#elif defined(CSQ4)
+#define CODE_BITS 2u
+#define CB_OFFSET 8u
+#define BLOCK_WORDS 32u
+#define VECTOR 0
+#elif defined(VQ4_128)
+#define CODE_BITS 7u
+#define CB_OFFSET 12u
+#define BLOCK_WORDS 28u
+#define VECTOR 1
+#elif defined(VQ4_64)
+#define CODE_BITS 6u
+#define CB_OFFSET 524u
+#define BLOCK_WORDS 24u
+#define VECTOR 1
+#else
+#error "dequant_hy4c: no type selected"
+#endif
+
+void main() {
+    const uint e = gl_GlobalInvocationID.x;
+    const uint row = gl_GlobalInvocationID.y;
+    if (e >= p.per_row || row >= p.rows) {
+        return;
+    }
+
+    const uint block = e / 512u;
+    const uint code_idx = VECTOR != 0 ? e / 4u : e;
+    const uint bit = code_idx * CODE_BITS;
+    const uint word = block * BLOCK_WORDS + (bit >> 5u);
+    const uint shift = bit & 31u;
+    uint v = codes[word] >> shift;
+    if (shift + CODE_BITS > 32u) {
+        v |= codes[word + 1u] << (32u - shift);
+    }
+    const uint code = v & ((1u << CODE_BITS) - 1u);
+
+    const float d = scale[row * (p.per_row / 512u) + block];
+    const float val = VECTOR != 0 ? codebook[CB_OFFSET + code * 4u + (e & 3u)]
+                                  : codebook[CB_OFFSET + code];
+    outv[row * p.per_row + e] = float16_t(d * val);
+}

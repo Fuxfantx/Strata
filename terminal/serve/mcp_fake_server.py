@@ -32,13 +32,16 @@ TOOLS = [
 ]
 PAGE = 2
 cancelled: set = set()
+_log_lock = threading.Lock()      # the HTTP handler runs on threads: two events must not interleave or replace each other
 
 
 def log(event: dict):
     path = os.environ.get("FAKE_MCP_LOG")
     if path:
-        with open(path, "a", encoding="utf-8") as f:
-            f.write(json.dumps(event) + "\n")
+        line = json.dumps(event)
+        with _log_lock:
+            with open(path, "a", encoding="utf-8") as f:
+                f.write(line + "\n")
 
 
 def text(t, error=False):

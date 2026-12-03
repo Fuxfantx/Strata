@@ -5,7 +5,6 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest import mock
 
 from serve.server import EngineDied, StrataEngine
 from strata_control import drafting

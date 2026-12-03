@@ -1,0 +1,317 @@
+#version 450
+
+#extension GL_EXT_control_flow_attributes : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#if defined(HY4C_DP4A)
+#extension GL_EXT_integer_dot_product : require
+#endif
+
+// Hy4c decode matvec: one workgroup owns one output row of one activation column.  The lanes split K between them, so
+// the codes-only weight of a row is decoded once and consumed by all of them, instead of once per output element as in
+// matmul_hy4c.  The codebook is loaded into shared memory once per workgroup, and the per-512-weight f32 scale is
+// applied to a lane's partial sum instead of to every weight.
+//
+// Binding roles are the ones matmul_hy4c (and the dequant path) already use: 0 = A codes, 1 = S scale plane, 2 = C
+// codebook, 3 = B activation, 4 = D f32 output.  The scalars come from the parameter block (binding 12), never from push
+// constants, so the recorded dispatch does not depend on the token; the struct is the vk_mat_mat_push_constants the host
+// already fills for the matmul family, which is what lets ggml_vk_matmul reuse its row windowing and grid splitting.
+#if !defined(PARAM_BLOCK_ENABLED)
+#error "mul_mat_vec_hy4c.comp must be built with PARAM_BLOCK_ENABLED"
+#endif
+
+#if defined(CSQ8)
+#define CODE_BITS 3u
+#define CB_OFFSET 0u
+#define BLOCK_WORDS 48u
+#define CB_N 8u
+#define VECTOR 0
+#elif defined(CSQ4)
+#define CODE_BITS 2u
+#define CB_OFFSET 8u
+#define BLOCK_WORDS 32u
+#define CB_N 4u
+#define VECTOR 0
+#elif defined(VQ4_128)
+#define CODE_BITS 7u
+#define CB_OFFSET 12u
+#define BLOCK_WORDS 28u
+#define CB_N 128u
+#define VECTOR 1
+#elif defined(VQ4_64)
+#define CODE_BITS 6u
+#define CB_OFFSET 524u
+#define BLOCK_WORDS 24u
+#define CB_N 64u
+#define VECTOR 1
+#else
+#error "mul_mat_vec_hy4c: no type selected"
+#endif
+
+#define CODE_MASK ((1u << CODE_BITS) - 1u)
+
+// Probe variant: a uniform codebook level(k) = a + s*k makes the dot integer, plus one sum correction per 32 values.
+// Only the scalar types have a line, and the packed q8_1 activation is required.
+#if defined(HY4C_DP4A)
+#if VECTOR
+#error "HY4C_DP4A is only defined for the scalar codebook types"
+#endif
+#if defined(HY4C_F32_B)
+#error "HY4C_DP4A reads the packed q8_1 activation"
+#endif
+#endif
+
+// 32 codes per lane is the largest run that is a whole number of 32-bit words for every layout (a lane's slice of a
+// block is CODE_BITS words: 3, 2, 7 and 6), so a lane reads its run with one aligned word range and no per-code index
+// math.  Only 2-bit codes never straddle a word (32 is a multiple of 2); the 3-, 6- and 7-bit layouts do, so the code
+// is assembled from the word and its successor.  Both indices are compile-time constants once the loop is unrolled.
+#define CODES_PER_LANE 32u
+// 512 weights per block hold 512 CSQ codes or 128 VQ codes, so 16 lanes cover a CSQ block and 4 a VQ block.
+#define LANES_PER_BLOCK ((VECTOR != 0 ? 128u : 512u) / CODES_PER_LANE)
+// One 4-weight vector per VQ code, one weight per CSQ code.
+#define VEC (VECTOR != 0 ? 4u : 1u)
+#define WEIGHTS_PER_LANE (CODES_PER_LANE * VEC)
+#define WORDS_PER_LANE (BLOCK_WORDS / LANES_PER_BLOCK)
+
+// The workgroup width is specialization constant 0: the host passes 64 at creation, so the lane/block split is a pipeline
+// property.  Everywhere below the width is read from gl_WorkGroupSize, so the index math cannot disagree with it.
+layout(local_size_x_id = 0, local_size_y = 1, local_size_z = 1) in;
+
+#define PARAM_BLOCK_BINDING 12
+layout (binding = PARAM_BLOCK_BINDING, std430) readonly buffer parameter
+{
+    uint M;
+    uint N;
+    uint K;
+    uint stride_a;
+    uint stride_b;
+    uint stride_d;
+    uint batch_stride_a;
+    uint batch_stride_b;
+    uint batch_stride_d;
+    uint base_work_group_z;
+    uint num_batches;
+    uint k_split;
+    uint ne02;
+    uint ne12;
+    uint broadcast2;
+    uint broadcast3;
+    uint padded_N;
+    uint k_units_per_tile;
+    uint work_units_per_group;
+    uint groups_with_extra_unit;
+    uint k_units_mp;
+    uint blocks_m_mp;
+    uint blocks_n_mp;
+    uint ne12_mp;
+    uint broadcast2_mp;
+    uint broadcast3_mp;
+    uint div_Ls0;
+    uint div_Ls1;
+    uint row_base;
+} p;
+
+layout(binding = 0) readonly buffer A { uint acodes[]; };
+layout(binding = 1) readonly buffer S { float ascale[]; };
+#if VECTOR
+// The VQ codebooks are vec4 tables; both offsets are a multiple of 16 bytes, so the float table can be read as vec4.
+layout(binding = 2) readonly buffer C { vec4 codebook[]; };
+#else
+layout(binding = 2) readonly buffer C { float codebook[]; };
+#endif
+#if defined(HY4C_F32_B)
+// One vec4 load per four weights: every index this shader forms is a multiple of four, and the host only routes an
+// activation whose binding offset is 16-byte aligned.
+layout(binding = 3) readonly buffer B { vec4 bf32[]; };
+#else
+// block_q8_1_x4_packed128 staging, 36 32-bit words per 128 activations (see matmul_hy4c.comp).
+layout(binding = 3) readonly buffer B { uint bcodes[]; };
+#endif
+layout(binding = 4) writeonly buffer D { float outv[]; };
+
+#if VECTOR
+shared vec4 s_cb[CB_N];
+#else
+shared float s_cb[CB_N];
+#endif
+// One slot per subgroup; a workgroup is at most 1024 invocations of at least 16 lanes.
+shared float s_red[64];
+
+// `wv` is the lane's run of code words, plus one zero word: a code that starts in the last word never needs it (it ends
+// by the word's top bit), but the index stays a constant expression and the array stays in registers.
+#define CODE_WORD(t)  (((t) * CODE_BITS) >> 5u)
+#define CODE_SHIFT(t) (((t) * CODE_BITS) & 31u)
+#define CODE_AT(t)                                                                                        \
+    (((wv[CODE_WORD(t)] >> CODE_SHIFT(t)) |                                                               \
+      (CODE_SHIFT(t) == 0u ? 0u : (wv[CODE_WORD(t) + 1u] << (32u - CODE_SHIFT(t))))) & CODE_MASK)
+
+#if defined(HY4C_DP4A)
+// Four 3-bit codes are one 12-bit field.  The shift is constant when the loop is unrolled; wv carries a zero sentinel.
+#define DP4A_CHUNK12(i)                                                                                   \
+    (((wv[((4u * (i)) * CODE_BITS) >> 5u] >> (((4u * (i)) * CODE_BITS) & 31u)) |                       \
+      ((((4u * (i)) * CODE_BITS) & 31u) == 0u ? 0u :                                                      \
+       (wv[(((4u * (i)) * CODE_BITS) >> 5u) + 1u] << (32u - (((4u * (i)) * CODE_BITS) & 31u))))) & 0xFFFu)
+#endif
+
+void main() {
+    const uint row = gl_WorkGroupID.x + p.row_base;
+    const uint col = gl_WorkGroupID.y;
+    const uint bat = gl_WorkGroupID.z + p.base_work_group_z;
+    if (row >= p.M || col >= p.N || bat >= p.num_batches) {
+        return;
+    }
+
+    const uint tid = gl_LocalInvocationID.x;
+
+    // The codebook is small (32 bytes for CSQ8, 2 KB of vec4 for VQ4_128) and read once per workgroup, not once per
+    // weight.  Every invocation reaches the barrier, so the load can be strided by the workgroup width.
+#if defined(HY4C_DP4A)
+    // The uniform codebook is a line: read a and s from the two entries the probe installed.
+    const float cb_a = codebook[CB_OFFSET + 0u];
+    const float cb_s = codebook[CB_OFFSET + 1u] - cb_a;
+#else
+#if VECTOR
+    for (uint i = tid; i < CB_N; i += gl_WorkGroupSize.x) {
+        s_cb[i] = codebook[CB_OFFSET / 4u + i];
+    }
+#else
+    for (uint i = tid; i < CB_N; i += gl_WorkGroupSize.x) {
+        s_cb[i] = codebook[CB_OFFSET + i];
+    }
+#endif
+#endif
+    barrier();
+
+    const uint nb = p.K / 512u;                          // 512-weight blocks in a row (Hy4c's block size)
+    const uint nb_row = p.stride_a / 512u;               // one scale per block per row
+    const uint a_row = bat * (p.batch_stride_a / 512u) * BLOCK_WORDS + row * (nb_row * BLOCK_WORDS);
+    const uint s_row = (bat * p.M + row) * nb_row;
+
+    // Each lane owns a word-aligned run of codes in one 512-weight block and strides over the blocks by the number of
+    // lane groups, so a workgroup covers the row's K exactly once.
+    const uint lane_in = tid % LANES_PER_BLOCK;
+    const uint group = tid / LANES_PER_BLOCK;
+    const uint groups = gl_WorkGroupSize.x / LANES_PER_BLOCK;
+
+    float acc = 0.0f;
+#if defined(HY4C_DP4A)
+    const uint b_row = (bat * (p.batch_stride_b / 32u) + col * (p.stride_b / 32u)) * 9u;
+    for (uint blk = group; blk < nb; blk += groups) {
+        const uint wbase = a_row + blk * BLOCK_WORDS + lane_in * WORDS_PER_LANE;
+        uint wv[WORDS_PER_LANE + 1u];
+        [[unroll]] for (uint i = 0; i < WORDS_PER_LANE; ++i) {
+            wv[i] = acodes[wbase + i];
+        }
+        wv[WORDS_PER_LANE] = 0u;
+        // One q8_1 group per lane: four scale/sum words per 128 values, then the int8 bytes.
+        const uint chunk = blk * 16u + lane_in;
+        const uint grp = chunk & 3u;
+        const uint packed = b_row + (chunk >> 2u) * 36u;
+        const uint ds = bcodes[packed + grp];
+        const float dg = unpackHalf2x16(ds).x;
+        const float sg = unpackHalf2x16(ds).y;
+        const uint qbase = packed + 4u + grp * 8u;
+        uint cw[8];
+#if defined(CSQ4)
+        [[unroll]] for (uint i = 0; i < 8u; ++i) {
+            const uint b = (wv[i >> 2u] >> (8u * (i & 3u))) & 0xFFu;
+            cw[i] = (b & 3u) | ((b >> 2u) & 3u) << 8u | ((b >> 4u) & 3u) << 16u | ((b >> 6u) & 3u) << 24u;
+        }
+#else
+        [[unroll]] for (uint i = 0; i < 8u; ++i) {
+            const uint v = DP4A_CHUNK12(i);
+            cw[i] = (v & 7u) | ((v >> 3u) & 7u) << 8u | ((v >> 6u) & 7u) << 16u | ((v >> 9u) & 7u) << 24u;
+        }
+#endif
+        int dot = 0;
+        [[unroll]] for (uint u = 0; u < 8u; ++u) {
+            dot += dotPacked4x8EXT(int(cw[u]), int(bcodes[qbase + u]));
+        }
+        acc = fma(cb_a * sg + cb_s * dg * float(dot), ascale[s_row + blk], acc);
+    }
+#elif defined(HY4C_F32_B)
+    const uint b_row = bat * p.batch_stride_b + col * p.stride_b;
+    for (uint blk = group; blk < nb; blk += groups) {
+        const uint wbase = a_row + blk * BLOCK_WORDS + lane_in * WORDS_PER_LANE;
+        uint wv[WORDS_PER_LANE + 1u];
+        [[unroll]] for (uint i = 0; i < WORDS_PER_LANE; ++i) {
+            wv[i] = acodes[wbase + i];
+        }
+        wv[WORDS_PER_LANE] = 0u;
+        const uint e0 = blk * 512u + lane_in * WEIGHTS_PER_LANE;
+        float s = 0.0f;
+#if VECTOR
+        [[unroll]] for (uint t = 0; t < CODES_PER_LANE; ++t) {
+            s += dot(s_cb[CODE_AT(t)], bf32[((b_row + e0) >> 2u) + t]);
+        }
+#else
+        // One vec4 of activations covers four consecutive codes.
+        [[unroll]] for (uint t4 = 0; t4 < CODES_PER_LANE / 4u; ++t4) {
+            const vec4 bv = bf32[((b_row + e0) >> 2u) + t4];
+            const uint t = t4 * 4u;
+            s = fma(s_cb[CODE_AT(t + 0u)], bv.x, s);
+            s = fma(s_cb[CODE_AT(t + 1u)], bv.y, s);
+            s = fma(s_cb[CODE_AT(t + 2u)], bv.z, s);
+            s = fma(s_cb[CODE_AT(t + 3u)], bv.w, s);
+        }
+#endif
+        // The 512 weights share one scale: one multiply per block, not one per weight.
+        acc = fma(s, ascale[s_row + blk], acc);
+    }
+#else
+    const uint b_row = (bat * (p.batch_stride_b / 32u) + col * (p.stride_b / 32u)) * 9u;
+    for (uint blk = group; blk < nb; blk += groups) {
+        const uint wbase = a_row + blk * BLOCK_WORDS + lane_in * WORDS_PER_LANE;
+        uint wv[WORDS_PER_LANE + 1u];
+        [[unroll]] for (uint i = 0; i < WORDS_PER_LANE; ++i) {
+            wv[i] = acodes[wbase + i];
+        }
+        wv[WORDS_PER_LANE] = 0u;
+        const uint chunk0 = blk * 16u + lane_in * (WEIGHTS_PER_LANE / 32u);
+        float s = 0.0f;
+        // q8_1 has one scale per 32 activations, so a lane sums each 32-weight group against its own d and applies the
+        // Hy4c block scale once at the end.
+        [[unroll]] for (uint c = 0; c < VEC; ++c) {
+            const uint chunk = chunk0 + c;
+            const uint grp = chunk & 3u;
+            const uint packed = b_row + (chunk >> 2u) * 36u;
+            const float bs = unpackHalf2x16(bcodes[packed + grp]).x;
+            const uint qbase = packed + 4u + grp * 8u;
+            float sc = 0.0f;
+#if VECTOR
+            // Eight codes (32 weights) per q8_1 group; one word of qs holds the four weights of one code.
+            [[unroll]] for (uint u = 0; u < CODES_PER_LANE / VEC; ++u) {
+                const uint t = c * (CODES_PER_LANE / VEC) + u;
+                const uint qw = bcodes[qbase + u];
+                const vec4 c4 = s_cb[CODE_AT(t)];
+                sc += c4.x * float(int8_t(qw & 0xFFu)) + c4.y * float(int8_t((qw >> 8u) & 0xFFu))
+                    + c4.z * float(int8_t((qw >> 16u) & 0xFFu)) + c4.w * float(int8_t((qw >> 24u) & 0xFFu));
+            }
+#else
+            [[unroll]] for (uint u = 0; u < CODES_PER_LANE; ++u) {
+                const int8_t q = int8_t((bcodes[qbase + (u >> 2u)] >> (8u * (u & 3u))) & 0xFFu);
+                sc = fma(s_cb[CODE_AT(u)], float(q), sc);
+            }
+#endif
+            s = fma(sc, bs, s);
+        }
+        acc = fma(s, ascale[s_row + blk], acc);
+    }
+#endif
+
+    // K reduction: within a subgroup first, then one slot per subgroup and a short serial sum, so a workgroup wider than
+    // one subgroup (Adreno's is 64) is handled without assuming the subgroup size.
+    acc = subgroupAdd(acc);
+    if (gl_SubgroupInvocationID == 0u) {
+        s_red[gl_SubgroupID] = acc;
+    }
+    barrier();
+    if (tid == 0u) {
+        float total = 0.0f;
+        for (uint i = 0; i < gl_NumSubgroups; ++i) {
+            total += s_red[i];
+        }
+        outv[bat * p.batch_stride_d + col * p.stride_d + row] = total;
+    }
+}

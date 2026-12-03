@@ -12,7 +12,7 @@ type Phase = 'idle' | 'running' | 'result';
 /**
  * Tune model: find the fastest settings for this PC and keep them. The tuner is Strata Control's (the same one the Terminal runs,
  * with the same saved tunings); this dialog only starts it, shows its progress and result in plain words, and lists, switches,
- * renames, deletes and undoes the saved tunings. It reuses the Auto-tune dialog's look.
+ * renames, deletes and undoes the saved tunings. It uses the app's dialog look.
  */
 export function NativeTune({ open, onClose, model, resourceProfile, vision, visionUnavailable = false }: {
     open: boolean;

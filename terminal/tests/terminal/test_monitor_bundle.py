@@ -264,7 +264,10 @@ class MonitorBundleTests(unittest.TestCase):
             bundle = root / "monitor.pyz"
             build(bundle)
             linked = root / "linked.pyz"
-            linked.symlink_to(bundle)
+            try:
+                linked.symlink_to(bundle)
+            except OSError as exc:                 # Windows without Developer Mode: the link can not be made at all
+                self.skipTest(f"symbolic links are not available here: {exc}")
             with self.assertRaisesRegex(ValueError, "bounded regular"):
                 verify(linked)
             with bundle.open("ab") as stream:
@@ -441,7 +444,11 @@ class MonitorBundleTests(unittest.TestCase):
                 with zipfile.ZipFile(bundle) as archive:
                     self.assertIn(b"MIT License", archive.read("LICENSE"))
                     self.assertIn("strata_cli/dashboard.py", archive.namelist())
-                if importlib.util.find_spec("textual") is not None:
+                import site
+                textual = importlib.util.find_spec("textual")
+                if textual is not None and textual.origin and Path(textual.origin).is_relative_to(Path(site.getusersitepackages())):
+                    textual = None          # only in the user site-packages, which the -I probe below hides
+                if textual is not None:
                     import_check = subprocess.run(
                         [sys.executable, "-I", "-c",
                          "import sys; sys.path.insert(0, " + repr(str(bundle)) + "); "

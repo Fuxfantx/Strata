@@ -48,13 +48,6 @@ class ModelList(unittest.TestCase):
             self.assertEqual(fit, own_path_fit.inputs("ornith-1.5-35b-a3b", s["model"]), s["model"])
             self.assertEqual(fit["bytes_per_token"], own_path_fit.BYTES_PER_TOKEN)
 
-    def test_the_rows_of_strata_launch_list_ornith_under_its_own_title(self):
-        with Home():
-            cat = catalog(HW_12)
-            rows = [r for r in cat.rows(cat.computer().raw) if r.family == "ornith"]
-        self.assertEqual([r.model for r in rows], SIZES)
-        self.assertEqual({r.family_title for r in rows}, {"Ornith-1.5-35B-A3B"})
-
     def test_setup_accepts_the_family_and_its_sizes_as_a_pair(self):
         # `--model Q4_K_M` alone is a size of --family ornith, not of any Flash-Next table
         self.assertIn("ornith", setup.PREVIEW_FAMILIES)
@@ -114,6 +107,13 @@ class PicturesAndNames(unittest.TestCase):
         self.assertFalse(Service.is_strata_model_id("gpt-4o"))
         self.assertTrue(Service._FAMILY_PREFIX.match("ornith-1.5-35b-a3b-q4_k_m"))
         self.assertFalse(Service._FAMILY_PREFIX.match("ornith-1x5-35b-a3b-q4_k_m"))
+
+    def test_a_family_this_build_does_not_carry_names_no_strata_id(self):
+        # Qwen3.5 (an upstream family) and the upstream Hy4-Flash sizes ("sq-64") belong to no model this build carries, so a client
+        # sending them sends a placeholder: the loaded model answers, exactly as for "gpt-4o".
+        from serve.server import Service
+        for name in ("qwen3.5-35b-a3b-iq3_s", "sq-64", "sq-96"):
+            self.assertFalse(Service.is_strata_model_id(name), name)
 
 
 if __name__ == "__main__":

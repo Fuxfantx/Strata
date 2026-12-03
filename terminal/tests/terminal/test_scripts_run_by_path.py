@@ -24,9 +24,6 @@ SCRIPTS = [
     ("terminal/setup.py", True),
     ("terminal/strata.py", True),
     ("terminal/serve/server.py", True),
-    ("engine/metal/setup_mac.py", True),
-    ("engine/sycl/serve/server_intel.py", True),
-    ("engine/sycl/setup_intel.py", False),
 ]
 
 

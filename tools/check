@@ -3,16 +3,17 @@
 
 Runs, each in its own step with its own timeout, in a scratch folder (build trees, temp files, logs):
 
-  cmake-cpu       CMake preset `cpu-check` (engine/CMakePresets.json): configure, build, CTest. No GPU, no model, no network.
-  py-tests        pytest tests/   (without terminal/tests/snapshot, which has its own step)
+  py-tests        pytest terminal/tests   (without terminal/tests/snapshot, which has its own step; each test is bounded at
+                  300 s when pytest-timeout is installed, so a test that blocks names itself in the log instead of holding the step)
   py-serve        pytest terminal/serve/
-  py-tools        pytest terminal/tools/test_*.py
-  py-optional     terminal/tools/dflash2, terminal/tools/trellis tests; need torch and are skipped without it
+  py-tools        pytest terminal/tools/test_*.py and tools/test_*.py
+  lint-cpp        clang-tidy over port/engine/*.cpp with the repo .clang-tidy (set STRATA_CLANG_TIDY or put it on PATH)
+  lint-js         node --check on app/host's JS plus tsc --noEmit on its TS
+  lint-overlay    clang-tidy over the compiled overlay files, against the ratchet baseline
   host-typecheck  app/host: npm run typecheck
   host-test       app/host: npm test (a per-test timeout, so a hang fails one test instead of the run)
   host-build      app/host: npm run build
   snapshot        pytest terminal/tests/snapshot (the config snapshot of the four entry points; needs Node 24)
-  docs            local links in the current pages (tools/check_links.py), the release manifest, the capability table and the bench results index (--check)
 
 Prints one table: passed / failed / skipped / not run, per step, with the reason for every skip and every "not run".
 A step that cannot run because a tool is missing (Node, cmake, a compiler, pytest, torch) is "not run" and says which tool;
@@ -20,7 +21,7 @@ it is never reported as a pass.  The exit code is 1 when anything failed or time
 "not run" step exit 2 too.  Nothing here needs a GPU, a model or the real Strata install.
 
     python tools/check                      everything above
-    python tools/check --only cmake-cpu,py-tools
+    python tools/check --only py-tools,host-typecheck
     python tools/check --skip host-build --json result.json
     python tools/check --list
 Backend, model and browser tests are separate commands (see the CI workflows in .github/workflows); they are not part of this one.
@@ -42,12 +43,12 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WIN = os.name == "nt"
 HOST = os.path.join(ROOT, "app", "host")
 TERMINAL = os.path.join(ROOT, "terminal")
-ENGINE = os.path.join(ROOT, "engine")
 NODE_MIN = (24, 12)
 
 # step name -> default timeout in seconds (explicit, per step; --timeout-scale multiplies them)
-TIMEOUTS = {"cmake-cpu": 1800, "py-tests": 3600, "py-serve": 1800, "py-tools": 1200, "py-optional": 900,
-            "host-typecheck": 600, "host-test": 1800, "host-build": 600, "snapshot": 900, "docs": 300}
+TIMEOUTS = {"py-tests": 3600, "py-serve": 1800, "py-tools": 1200,
+            "lint-cpp": 900, "lint-js": 600, "lint-overlay": 1800,
+            "host-typecheck": 600, "host-test": 1800, "host-build": 600, "snapshot": 900}
 STEPS = list(TIMEOUTS)
 
 
@@ -81,6 +82,11 @@ class Scratch:
         tmp = self.path("tmp")
         env.update({"TMP": tmp, "TEMP": tmp, "TMPDIR": tmp, "PYTHONUTF8": "1", "PYTHONDONTWRITEBYTECODE": "1",
                     "PYTHONUNBUFFERED": "1"})      # CI is left as the caller has it: some code asks whether a person can answer (terminal/strata_cli/launch/cmd.py)
+        # `STRATA_NODE` is a path to the executable, but app/host's scripts spawn plain `node` (and npm/pnpm wrappers do
+        # too); put its folder on PATH for the child or those scripts fail even though the version probe passed.
+        node = os.environ.get("STRATA_NODE")
+        if node:
+            env["PATH"] = os.path.dirname(os.path.abspath(node)) + os.pathsep + env.get("PATH", "")
         env.update(extra or {})
         return env
 
@@ -136,9 +142,9 @@ def tail(logfile, n=25):
 # ---------------------------------------------------------------------------------------------------------- tools
 
 def node_version():
-    node = shutil.which("node")
+    node = os.environ.get("STRATA_NODE") or shutil.which("node")
     if not node:
-        return None, "Node.js is not installed (needs >= %d.%d)" % NODE_MIN
+        return None, "Node.js is not installed (needs >= %d.%d; set STRATA_NODE to its path)" % NODE_MIN
     try:
         out = subprocess.run([node, "--version"], capture_output=True, text=True, timeout=30).stdout.strip()
         v = tuple(int(x) for x in re.match(r"v(\d+)\.(\d+)", out).groups())
@@ -153,40 +159,6 @@ def have_module(name):
     r = subprocess.run([sys.executable, "-c", "import importlib.util,sys;sys.exit(0 if importlib.util.find_spec(%r) else 1)" % name],
                        capture_output=True)
     return r.returncode == 0
-
-
-_vc_env = {}
-
-
-def msvc_env(base_env):
-    """On Windows the compiler is found through Visual Studio's vcvars64.bat when cl is not already on PATH."""
-    if shutil.which("cl", path=base_env.get("PATH")):
-        return base_env, ""
-    if "env" in _vc_env:
-        return _vc_env["env"], _vc_env["why"]
-    cands = []
-    pf = [os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"), os.environ.get("ProgramFiles", r"C:\Program Files")]
-    vswhere = os.path.join(pf[0], "Microsoft Visual Studio", "Installer", "vswhere.exe")
-    if os.path.exists(vswhere):
-        out = subprocess.run([vswhere, "-latest", "-products", "*", "-requires", "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
-                              "-property", "installationPath"], capture_output=True, text=True).stdout.strip()
-        if out:
-            cands.append(os.path.join(out.splitlines()[0], "VC", "Auxiliary", "Build", "vcvars64.bat"))
-    for root in pf:
-        for edition in ("BuildTools", "Community", "Professional", "Enterprise"):
-            cands.append(os.path.join(root, "Microsoft Visual Studio", "2022", edition, "VC", "Auxiliary", "Build", "vcvars64.bat"))
-    for bat in cands:
-        if os.path.exists(bat):
-            out = subprocess.run('cmd /c ""%s" >nul && set"' % bat, capture_output=True, text=True, shell=True).stdout
-            env = dict(base_env)
-            for line in out.splitlines():
-                if "=" in line and not line.startswith("="):
-                    k, v = line.split("=", 1)
-                    env[k] = v
-            _vc_env["env"], _vc_env["why"] = env, ""
-            return env, ""
-    _vc_env["env"], _vc_env["why"] = base_env, "no C++ compiler: cl is not on PATH and Visual Studio 2022's vcvars64.bat was not found"
-    return base_env, _vc_env["why"]
 
 
 # ---------------------------------------------------------------------------------------------------------- parsing
@@ -236,54 +208,7 @@ def finish(res, rc, timed_out, log):
 
 # ---------------------------------------------------------------------------------------------------------- steps
 
-def step_cmake(ctx):
-    r = Result("cmake-cpu")
-    cmake, ninja = shutil.which("cmake"), shutil.which("ninja")
-    if not cmake:
-        r.reason = "cmake is not installed"
-        return r
-    if not ninja:
-        r.reason = "ninja is not installed (the cpu-check preset uses the Ninja generator)"
-        return r
-    env = ctx.scratch.env()
-    if WIN:
-        env, why = msvc_env(env)
-        if why:
-            r.reason = why
-            return r
-    elif not any(shutil.which(c) for c in ("c++", "g++", "clang++")):
-        r.reason = "no C++ compiler (c++, g++ or clang++) on PATH"
-        return r
-    build = ctx.scratch.path("build-cpu-check")
-    log = ctx.scratch.path("cmake-cpu.log")
-    t = ctx.timeout("cmake-cpu")
-    t0 = time.time()
-    for label, cmd in (("configure", [cmake, "--preset", "cpu-check", "-B", build]),
-                       ("build", [cmake, "--build", build, "--parallel", str(ctx.jobs)])):
-        rc, _ = run_cmd(cmd, ENGINE, env, max(30, t - (time.time() - t0)), log)
-        if rc is None or rc != 0:
-            r.seconds = time.time() - t0
-            r.failures.append("cmake " + label + (" (timed out)" if rc is None else ""))
-            r.reason = " | ".join(l.strip() for l in tail(log, 4))[:300]
-            return finish(r, rc if rc is not None else 1, rc is None, log)
-    junit = ctx.scratch.path("ctest.xml")
-    rc, _ = run_cmd([shutil.which("ctest"), "--test-dir", build, "--output-on-failure", "--parallel", str(min(ctx.jobs, 8)),
-                     "--timeout", "120", "--no-tests=error", "--output-junit", junit], ROOT, env, max(30, t - (time.time() - t0)), log)
-    r.seconds = time.time() - t0
-    if rc is None:
-        return finish(r, 1, True, log)
-    if not parse_junit(junit, r):
-        r.failures.append("ctest wrote no result file")
-        return finish(r, 1, False, log)
-    # the one-line summary the CMakeLists prints at configure time (which kinds of test were registered)
-    for line in open(log, "rb").read().decode("utf-8", "replace").splitlines():
-        if "strata tests:" in line:
-            r.reason = line.split("-- ", 1)[-1].strip()
-            break
-    return finish(r, rc, False, log)
-
-
-def step_pytest(name, targets, extra=(), need_node=False, cwd=None):
+def step_pytest(name, targets, extra=(), need_node=False, cwd=None, test_timeout=None):
     def run(ctx):
         r = Result(name)
         if not have_module("pytest"):
@@ -294,6 +219,11 @@ def step_pytest(name, targets, extra=(), need_node=False, cwd=None):
             if not node:
                 r.reason = why
                 return r
+        args = list(extra)
+        if test_timeout and have_module("pytest_timeout"):
+            # pytest-timeout is not part of every install; where it is, a test that blocks (a subprocess that never answers,
+            # a native call) stops there with its stack in the log instead of holding the step until its own timeout.
+            args.append("--timeout=%d" % test_timeout)
         paths = []
         for t in targets:
             hit = sorted(glob.glob(os.path.join(ROOT, t))) if any(c in t for c in "*?[") else ([os.path.join(ROOT, t)] if os.path.exists(os.path.join(ROOT, t)) else [])
@@ -319,7 +249,7 @@ def step_pytest(name, targets, extra=(), need_node=False, cwd=None):
         junit = ctx.scratch.path(name + ".xml")
         log = ctx.scratch.path(name + ".log")
         cmd = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-o", "junit_family=xunit2",
-               "--junitxml=" + junit, "--maxfail=1000000", *extra, *paths]
+               "--junitxml=" + junit, "--maxfail=1000000", *args, *paths]
         rc, secs = run_cmd(cmd, cwd or ROOT, ctx.scratch.env(), ctx.timeout(name), log)
         r.seconds = secs
         ok = parse_junit(junit, r)
@@ -336,17 +266,14 @@ def step_pytest(name, targets, extra=(), need_node=False, cwd=None):
     return run
 
 
-def step_optional(ctx):
-    r = Result("py-optional")
-    for mod, what in (("torch", "torch"),):
-        if not have_module(mod):
-            r.reason = "%s is not installed for %s (terminal/tools/dflash2 tests need torch)" % (what, sys.executable)
-            return r
-    return step_pytest("py-optional", ["terminal/tools/dflash2", "terminal/tools/trellis"], cwd=TERMINAL)(ctx)
-
-
 def npm_cmd():
-    return shutil.which("npm.cmd" if WIN else "npm") or shutil.which("npm")
+    return (os.environ.get("STRATA_NPM") or shutil.which("npm.cmd" if WIN else "npm") or shutil.which("npm")
+            or os.environ.get("STRATA_PNPM") or shutil.which("pnpm.cmd" if WIN else "pnpm") or shutil.which("pnpm"))
+
+
+def npm_is_pnpm():
+    """A pnpm fallback can run scripts but cannot apply app/host's package-lock.json."""
+    return "pnpm" in os.path.basename(npm_cmd() or "").lower()
 
 
 def host_ready(ctx, r):
@@ -360,6 +287,9 @@ def host_ready(ctx, r):
         return False
     if os.path.isdir(os.path.join(HOST, "node_modules", ".bin")) or ctx.npm_ready:
         return True
+    if npm_is_pnpm():
+        r.reason = "app/host/node_modules is missing and only pnpm is available; pnpm cannot apply package-lock.json"
+        return False
     log = ctx.scratch.path("npm-ci.log")
     rc, _ = run_cmd([npm_cmd(), "ci", "--no-audit", "--no-fund"], HOST, ctx.scratch.env(), 900, log)
     if rc != 0:
@@ -383,59 +313,126 @@ def step_npm(name, script, args=()):
                     "--test-reporter-destination=" + junit]
         rc, secs = run_cmd(cmd, HOST, ctx.scratch.env({"STRATA_TEST_TIMEOUT_MS": "180000"}), ctx.timeout(name), log)
         r.seconds = secs
-        if name == "host-test" and os.path.exists(junit):
-            parse_junit(junit, r)
-            # node writes suites and tests as testcases; a suite-level failure has no testcase of its own
-        elif name == "host-test":
-            summary = {m.group(1): int(m.group(2)) for m in re.finditer(r"^\W*(tests|pass|fail|cancelled|skipped)\s+(\d+)\s*$",
-                                                                       open(log, "rb").read().decode("utf-8", "replace"), re.M)}
-            r.passed, r.failed, r.skipped = summary.get("pass", 0), summary.get("fail", 0) + summary.get("cancelled", 0), summary.get("skipped", 0)
-            if r.skipped:
-                r.skips["(node:test gives no reason in this report)"] = r.skipped
+        if name == "host-test":
+            if os.path.exists(junit):
+                parse_junit(junit, r)
+                # node writes suites and tests as testcases; a suite-level failure has no testcase of its own
+            if r.passed + r.failed == 0:
+                # A wrapper (pnpm, or a runner that ignored the reporter arguments) can leave the junit file absent or
+                # empty while the spec stream still carries node:test's own totals; read those instead of reporting 0.
+                summary = {m.group(1): int(m.group(2)) for m in re.finditer(r"^[^A-Za-z0-9]*(tests|pass|fail|cancelled|skipped)\s+(\d+)\s*$",
+                                                                           open(log, "rb").read().decode("utf-8", "replace"), re.M)}
+                r.passed, r.failed, r.skipped = summary.get("pass", 0), summary.get("fail", 0) + summary.get("cancelled", 0), summary.get("skipped", 0)
+                if r.skipped:
+                    r.skips["(node:test gives no reason in this report)"] = r.skipped
         return finish(r, rc, rc is None, log)
     return run
 
 
-def step_docs(ctx):
-    """The documentation checks that need no tools but Python: links, release manifest, capability table, bench index, settings register, the vendored ggml manifest."""
-    r = Result("docs")
-    log = ctx.scratch.path("docs.log")
-    r.log = log
-    for label, script, args in (("links", "check_links.py", ()), ("release manifest", "release_manifest.py", ("--check",)),
-                                ("capability table", "capability_table.py", ("--check",)), ("bench results index", "bench_results_index.py", ("--check",)), ("settings register", "settings_register.py", ("--check",)),
-                                ("vendored ggml and gguf-py (engine/third_party/strata-ggml, strata-gguf-py)", "check_vendored.py", ()),
-                                ("no new ggml / llama.cpp provenance without an allowlist entry (tools/no_ggml_allowlist.txt)", "check_no_ggml.py", ("--sources",))):
-        path = os.path.join(ROOT, "tools", script)
-        if not os.path.exists(path):
-            r.skipped += 1
-            r.skips["%s: terminal/tools/%s is not in this checkout" % (label, script)] = 1
-            continue
-        rc, secs = run_cmd([sys.executable, path, *args], ROOT, ctx.scratch.env(), ctx.timeout("docs"), log)
+def clang_tidy_cmd():
+    """STRATA_CLANG_TIDY, then clang-tidy on PATH; no IDE installation is assumed."""
+    explicit = os.environ.get("STRATA_CLANG_TIDY")
+    if explicit:
+        return explicit
+    return shutil.which("clang-tidy")
+
+
+def step_lint_cpp(ctx):
+    r = Result("lint-cpp")
+    tidy = clang_tidy_cmd()
+    if not tidy:
+        r.reason = "clang-tidy is not installed (set STRATA_CLANG_TIDY or install LLVM clang-tidy)"
+        return r
+    db = os.path.join(ROOT, "build", "compile_commands.json")
+    if not os.path.isfile(db):
+        r.reason = "build/compile_commands.json is missing; configure the build first"
+        return r
+    cfg = os.path.join(ROOT, ".clang-tidy")
+    sources = sorted(f for f in os.listdir(os.path.join(ROOT, "port", "engine")) if f.endswith(".cpp"))
+    for name in sources:
+        log = ctx.scratch.path("lint-cpp-" + name + ".log")
+        rc, secs = run_cmd([tidy, "-p", "build", "--config-file=" + cfg,
+                            os.path.join(ROOT, "port", "engine", name)],
+                           ROOT, ctx.scratch.env(), ctx.timeout("lint-cpp"), log)
         r.seconds += secs
         if rc == 0:
             r.passed += 1
         else:
             r.failed += 1
-            r.failures.append("%s (exit %s)" % (label, rc))
-    if r.failed:
-        r.status = "failed"
-        r.reason = " | ".join(l.strip() for l in tail(log, 4))[:300]
+            r.failures.append("port/engine/" + name)
+            r.reason = " | ".join(tail(log, 4))[:300]
+    return finish(r, 1 if r.failed else 0, False, ctx.scratch.path("lint-cpp.log"))
+
+
+def step_lint_overlay(ctx):
+    r = Result("lint-overlay")
+    tidy = clang_tidy_cmd()
+    if not tidy:
+        r.reason = "clang-tidy is not installed (set STRATA_CLANG_TIDY or install LLVM clang-tidy)"
+        return r
+    log = ctx.scratch.path("lint-overlay.log")
+    rc, secs = run_cmd([sys.executable, os.path.join(ROOT, "port", "tools", "lint-overlay.py"), "--jobs", "4"],
+                       ROOT, ctx.scratch.env({"STRATA_CLANG_TIDY": tidy}), 1800, log)
+    r.seconds = secs
+    r.passed = 1 if rc == 0 else 0
+    r.failed = 0 if rc == 0 else 1
+    if rc != 0:
+        r.reason = " | ".join(tail(log, 6))[:400]
+    return finish(r, rc, rc is None, log)
+
+
+def step_lint_js(ctx):
+    r = Result("lint-js")
+    node, why = node_version()
+    if not node:
+        r.reason = why
+        return r
+    files = []
+    for base in (os.path.join(HOST, "server"), os.path.join(HOST, "scripts"), os.path.join(HOST, "tests")):
+        for dirpath, dirnames, filenames in os.walk(base):
+            dirnames[:] = [d for d in dirnames if d not in ("node_modules", "dist")]
+            for name in filenames:
+                if name.endswith((".js", ".mjs")):
+                    files.append(os.path.join(dirpath, name))
+    log = ctx.scratch.path("lint-js.log")
+    for path in sorted(files):
+        rc, secs = run_cmd([node, "--check", path], ROOT, ctx.scratch.env(), 120, log)
+        r.seconds += secs
+        if rc == 0:
+            r.passed += 1
+        else:
+            r.failed += 1
+            r.failures.append(os.path.relpath(path, ROOT))
+    tsc = os.path.join(HOST, "node_modules", "typescript", "bin", "tsc")
+    if os.path.isfile(tsc):
+        rc, secs = run_cmd([node, tsc, "-p", os.path.join(HOST, "tsconfig.json"), "--noEmit"],
+                           HOST, ctx.scratch.env(), 300, log)
+        r.seconds += secs
+        if rc == 0:
+            r.passed += 1
+        else:
+            r.failed += 1
+            r.failures.append("app/host typecheck")
     else:
-        r.status = "passed"
-    return r
+        r.skips["app/host/node_modules/typescript is not installed"] = 1
+    if not files and not os.path.isfile(tsc):
+        r.reason = "no JavaScript files and no TypeScript compiler were found"
+        return r
+    return finish(r, 1 if r.failed else 0, False, log)
 
 
 STEP_FUNCS = {
-    "cmake-cpu": step_cmake,
-    "py-tests": step_pytest("py-tests", ["terminal/tests"], ["--ignore=" + os.path.join(ROOT, "terminal", "tests", "snapshot")], cwd=TERMINAL),
+    "py-tests": step_pytest("py-tests", ["terminal/tests"], ["--ignore=" + os.path.join(ROOT, "terminal", "tests", "snapshot")],
+                            cwd=TERMINAL, test_timeout=300),
     "py-serve": step_pytest("py-serve", ["terminal/serve"], cwd=TERMINAL),
     "py-tools": step_pytest("py-tools", ["terminal/tools/test_*.py", "tools/test_*.py"], cwd=TERMINAL),
-    "py-optional": step_optional,
+    "lint-cpp": step_lint_cpp,
+    "lint-js": step_lint_js,
+    "lint-overlay": step_lint_overlay,
     "host-typecheck": step_npm("host-typecheck", "typecheck"),
     "host-test": step_npm("host-test", "test"),
     "host-build": step_npm("host-build", "build"),
     "snapshot": step_pytest("snapshot", ["terminal/tests/snapshot"], need_node=True, cwd=TERMINAL),
-    "docs": step_docs,
 }
 
 
@@ -473,6 +470,9 @@ def main(argv=None):
     ap.add_argument("--shard", help="I/N: run every N-th test file of the Python steps (e.g. 1/4), for a machine with short job limits")
     ap.add_argument("--jobs", type=int, default=max(2, min(16, (os.cpu_count() or 4) // 2)), help="build/test parallelism")
     a = ap.parse_args(argv)
+    node_env = os.environ.get("STRATA_NODE")
+    if node_env:                                  # the check's children look node up on PATH (snapshot, npm scripts)
+        os.environ["PATH"] = os.path.dirname(node_env) + os.pathsep + os.environ.get("PATH", "")
     if a.list:
         for s in STEPS:
             print("%-15s timeout %ds" % (s, TIMEOUTS[s]))

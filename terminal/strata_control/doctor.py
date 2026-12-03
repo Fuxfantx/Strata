@@ -6,7 +6,6 @@ import csv
 import io
 import json
 import os
-import platform
 from strata_control import sysinfo
 import re
 import shutil
@@ -30,7 +29,6 @@ MONITOR_TEXTUAL_VERSION = "8.2.8"
 
 
 _COMPONENT_PATH_RE = (
-    re.compile(r"^(?P<root>.+?[/\\]components[/\\]shapes[/\\](?P<shape>[^/\\]+)[/\\]engine)[/\\](?P<ver>[^/\\]+)(?:[/\\](?P<rest>.*))?$", re.I),
     re.compile(r"^(?P<root>.+?[/\\]components[/\\]engine)[/\\](?P<ver>[^/\\]+)(?:[/\\](?P<rest>.*))?$", re.I),
     re.compile(r"^(?P<root>.+?[/\\]components[/\\]control)[/\\](?P<ver>[^/\\]+)(?:[/\\](?P<rest>.*))?$", re.I),
 )
@@ -66,7 +64,7 @@ def _newest_component_folders(root: Path, *, prefer_backend: str | None = None) 
 
 
 def _rebase_component_path(raw: str, cfg: dict, active_engine_dir: Path | None = None) -> Path | None:
-    """Resolve a path pointing into a pruned `components/engine/<ver>`, `components/shapes/<shape>/engine/<ver>`,
+    """Resolve a path pointing into a pruned `components/engine/<ver>`,
     or `components/control/<ver>` folder against the currently installed active component (#4891)."""
     if not isinstance(raw, str) or not raw:
         return None
@@ -77,7 +75,7 @@ def _rebase_component_path(raw: str, cfg: dict, active_engine_dir: Path | None =
         root = Path(match.group("root"))
         rest = (match.group("rest") or "").lstrip("/\\")
         candidates: list[Path] = []
-        if idx in (0, 1):                                # engine or shape engine
+        if idx == 0:                                     # engine
             if active_engine_dir is not None and active_engine_dir.is_dir():
                 candidates.append(active_engine_dir)
             exe_raw = cfg.get("exe")
@@ -383,11 +381,6 @@ def inspect(config_path: Path | None, *, profile_id: str | None = None, live: bo
             else:
                 components.append({"name": f"vision/{key}", "status": "invalid", "kind": "file",
                                    "required": True, "reason": "missing path"})
-    elif str(cfg.get("arch") or "").lower() in ("hy4flash", "inkling2_loop") and "--vision" in args:
-        vi = args.index("--vision")
-        if vi + 1 < len(args) and isinstance(args[vi + 1], str) and args[vi + 1] and not args[vi + 1].startswith("--"):
-            components.append(_item("vision/mmproj", _location(args[vi + 1], cfg, config_path, active_engine_dir=active_engine_dir), "file"))
-
     components.append(_monitor_component())
     driver_name = "rocminfo" if cfg.get("backend") == "hip" else "nvidia-smi"
     components.append({"name": "gpu_driver_probe", "status": "unverified", "kind": "external_tool",
@@ -445,7 +438,7 @@ def _cpu_flags(cpuinfo: str = "/proc/cpuinfo") -> set[str] | None:
 
 def _cpu_pack_issue(cfg: dict, config_path: Path, cpuinfo: str = "/proc/cpuinfo") -> dict | None:
     """The canonical Q2_0 pack (a --pack folder with index.txt and no native_experts.txt) has an AVX-512 CPU kernel; the engine stops at
-    start on any other CPU with "this CPU cannot run the expert kernel". An i-quant, NVFP4 or Unsloth pack (native_experts.txt) runs on AVX2
+    start on any other CPU with "this CPU cannot run the expert kernel". An i-quant or Unsloth pack (native_experts.txt) runs on AVX2
     CPUs. None when it is fine, cannot apply (a pack of another engine, a CPU whose flags cannot be read) or there is no such pack."""
     args = cfg.get("args") or []
     if "--pack" not in args or args.index("--pack") + 1 >= len(args):

@@ -8,15 +8,14 @@ Why Strata owns this rather than delegating wholesale to HyperCore-Tune
 -----------------------------------------------------------------------
 
 HyperCore-Tune was evaluated as the preferred adapter and is **not sufficient as the optimizer** for
-every backend. The evidence, gathered from the pinned checkout and this machine's engine:
+the engines this branch carries. The evidence, gathered from the pinned checkout and this machine's
+engine:
 
-* Its search space is expressed as engine flags: ``--vram-reserve-mib``, ``--pcie-frac``,
-  ``--pool-workers``, ``--host-core``, ``--pool-affinity``, ``--ple-io``, ``--kv``, ``--kv-grow``,
-  ``--prompt-cache-tail``, ``--spec-min-p``. Two of those, ``--vram-reserve-mib`` and
-  ``--pcie-frac``, are NVIDIA/AMD concepts: the Apple Silicon engine does not parse them at all
-  (``strata --help`` on the Metal build lists neither). On Metal their "measurements" could only be
-  an engine refusal, so a HyperCore sweep there would produce ``FAIL_BOOT`` rows rather than
-  evidence.
+* Its search space is expressed as engine flags, and several of them are upstream-engine concepts
+  (``--vram-reserve-mib``, ``--pcie-frac``, ``--pool-workers``, ``--host-core``, ``--pool-affinity``,
+  ``--prompt-cache-tail``) that the Vulkan engine and the processor fallback do not take as tuning
+  levers. A HyperCore sweep could only measure a no-op or record a boot failure rather than evidence.
+  The dimension table below therefore keeps only the levers these engines accept.
 * It resolves the engine by walking up from its own directory looking for a Strata checkout, and it
   writes its deliverables next to that root. Neither is acceptable for a packaged application: the
   component registry must name an exact engine build, and the active profile must not be mutated by
@@ -65,9 +64,10 @@ SCHEMA_VERSION = 1
 
 # --------------------------------------------------------------------------- backends
 
-#: The backend families the product targets. The key is what the engine package manifest and the
+#: The backend families this branch's engine packages are built for: strata-vk on Vulkan, and the
+#: processor fallback (`targets.BACKEND_MATRIX`). The key is what the engine package manifest and the
 #: profile record, not something inferred from a device name.
-BACKENDS = ("metal", "cuda", "hip", "sycl", "cpu")
+BACKENDS = ("vulkan", "cpu")
 
 
 @dataclass(frozen=True)
@@ -84,42 +84,26 @@ class Dimension:
     values: tuple[Any, ...]
     backends: tuple[str, ...]
     help: str
-    #: Benchmark-only levers that must be stripped from the exported production args.
-    benchmark_only: bool = False
 
 
-#: The searchable dimensions. Only entries whose flags a backend actually accepts are offered, and
-#: which those are is *checked against the engine binary*, not assumed — see `validate_dimensions`.
+#: The searchable dimensions these engines accept, and only those: every entry is offered on both
+#: carried backends, while the engine binary's own flag list restricts them further — see
+#: `validate_dimensions`. The upstream engine-only levers (expert cache, host core, pool affinity,
+#: pool workers, VRAM reserve, PCIe share, prompt-cache tail) are not dimensions here because this
+#: branch ships no engine that takes them as tuning levers.
 DIMENSIONS: tuple[Dimension, ...] = (
     Dimension("ple_io", ("--ple-io",), ("direct", "mmap", "ram"),
-              ("metal", "cuda", "hip", "sycl", "cpu"),
+              ("vulkan", "cpu"),
               "How the n-gram table is read: unbuffered SSD reads, mmap, or locked in RAM."),
     Dimension("kv", ("--kv",), ("fp16", "int8", "q4_0", "k8v4"),
-              ("metal", "cuda", "hip", "sycl", "cpu"),
+              ("vulkan", "cpu"),
               "KV storage format. Lower precision is cheaper and slightly less exact."),
     Dimension("kv_grow", ("--kv-grow",), (False, True),
-              ("metal", "cuda", "hip", "sycl", "cpu"),
+              ("vulkan", "cpu"),
               "Allocate KV only for the cells actually reached, returning VRAM to the expert cache."),
-    Dimension("expert_cache", ("--expert-cache",), (0, 1024, 2048, 4096, 8192, 12288, 16384),
-              ("cuda", "hip", "sycl"), "MiB of device memory for the expert cache."),
-    Dimension("host_core", ("--host-core",), ("first", "last"),
-              ("cuda", "hip"), "Which cores run the host-side work."),
-    Dimension("pool_affinity", ("--pool-affinity",), ("all", "p-cores", "auto"),
-              ("cuda", "hip"), "CPU pool affinity for the expert I/O threads."),
-    Dimension("pool_workers", ("--pool-workers",), (0, 2, 4, 8, 12, 16),
-              ("cuda", "hip"), "I/O workers; 0 means every physical core except the host's."),
     Dimension("spec_min_p", ("--spec-min-p",), (0.001, 0.1, 0.5, 0.9),
-              ("metal", "cuda", "hip", "sycl", "cpu"),
+              ("vulkan", "cpu"),
               "Draft-acceptance floor: how confident a speculative token must be to be proposed."),
-    Dimension("vram_reserve", ("--vram-reserve-mib",), (256, 512, 768, 1024, 1280, 1536),
-              ("cuda", "hip"),
-              "Device memory left free for other programs. NVIDIA/AMD only."),
-    Dimension("pcie_frac", ("--pcie-frac",), (0.0, 0.25, 0.5, 0.75, 0.95),
-              ("cuda", "hip"), "Share of PCIe bandwidth the expert streamer may use. NVIDIA/AMD only."),
-    Dimension("prompt_cache_tail", ("--prompt-cache-tail",), (False, True),
-              ("cuda", "hip", "sycl"),
-              "Prompt-cache tail retention. BENCHMARK ONLY: measured, never exported.",
-              benchmark_only=True),
 )
 
 #: Flags that take no value: on when present, off when absent. A candidate records them as "1" / "0".
@@ -140,13 +124,6 @@ def flag_argv(flag: str, value: Any) -> list[str]:
 def _why_excluded(dim: Dimension, backend: str) -> str | None:
     if backend in dim.backends:
         return None
-    if backend == "metal":
-        if dim.id in ("vram_reserve", "pcie_frac", "expert_cache"):
-            return ("the Apple Silicon engine does not parse this flag; it is an NVIDIA/AMD device "
-                    "concept, so a sweep could only record a boot failure")
-        if dim.id in ("host_core", "pool_affinity", "pool_workers"):
-            return ("the Metal build's CPU-side pool is not exposed; the flag parses but its "
-                    "entry point is one of the unported kernels (metal/src/engine/stubs.cpp)")
     return f"not a {backend} setting"
 
 
@@ -588,8 +565,7 @@ class Tuner:
                 continue
             values = tuple(spec.get("values") or dim.values)
             offered.append(dim if values == dim.values else
-                           Dimension(dim.id, dim.flags, values, dim.backends, dim.help,
-                                     dim.benchmark_only))
+                           Dimension(dim.id, dim.flags, values, dim.backends, dim.help))
         if not offered:
             return []
         combos: list[dict[str, Any]] = [{}]
@@ -604,15 +580,15 @@ class Tuner:
     def _args_for(self, settings: dict[str, Any]) -> dict[str, str]:
         """Render settings as engine flags, dropping benchmark-only levers.
 
-        `prompt_cache_tail` is the worked example the handoff calls out: it can be measured, but the
-        production interface does not accept it, so a winner that depended on it would not survive
-        export. It is dropped here and the report says so.
+        A benchmark-only lever can be measured, but the production interface does not accept it, so
+        a winner that depended on it would not survive export. It is dropped here and the report says
+        so.
         """
         by_id = {d.id: d for d in DIMENSIONS}
         args: dict[str, str] = {}
         for key, value in settings.items():
             dim = by_id.get(key)
-            if dim is None or dim.benchmark_only:
+            if dim is None:
                 continue
             flag = dim.flags[0]
             if isinstance(value, bool):
@@ -713,7 +689,6 @@ class Tuner:
             "excluded_dimensions": self.plan.excluded,
             "identity": dict(self.plan.identity),
             "history": self.history,
-            "excluded_from_export": sorted(d.id for d in DIMENSIONS if d.benchmark_only),
         }
 
     def _grid_size(self) -> int:
@@ -781,10 +756,9 @@ def plan_tuning(engine: Path, backend: str, model: str, objective: str,
     flags = engine_flag_inventory(engine, wanted=dimension_flags() | _arm_flags())
     offered, excluded = validate_dimensions(backend, flags)
     held = set(hold)
-    dimensions = [{"id": d.id, "values": list(d.values), "flags": list(d.flags), "help": d.help,
-                   "benchmark_only": d.benchmark_only} for d in offered if d.id not in held]
-    fixed = {d.id: ("held at the engine's own default" if d.benchmark_only else None)
-             for d in offered if d.id in held}
+    dimensions = [{"id": d.id, "values": list(d.values), "flags": list(d.flags), "help": d.help}
+                  for d in offered if d.id not in held]
+    fixed = {d.id: None for d in offered if d.id in held}
     for dim_id in held:
         if dim_id not in {d.id for d in offered}:
             excluded.append({"id": dim_id, "reason": "held constant, or not a dimension of this backend"})
@@ -819,10 +793,10 @@ def verify_exported(engine: Path, args: dict[str, str], measure: Callable[[dict[
                     *, repeats: int = 3) -> dict[str, Any]:
     """Re-measure the configuration *as it will actually be exported*.
 
-    This is the step that makes a recommendation honest. A sweep may measure a lever that is stripped
-    from the exported args (``prompt_cache_tail`` is the documented example), so the winner must be
-    measured again with exactly the flags that would be written into the profile. If the retest does
-    not reproduce the result, the recommendation is withdrawn.
+    This is the step that makes a recommendation honest. A sweep may measure a benchmark-only lever
+    that is stripped from the exported args, so the winner must be measured again with exactly the
+    flags that would be written into the profile. If the retest does not reproduce the result, the
+    recommendation is withdrawn.
     """
     results: list[dict[str, float]] = []
     for _ in range(max(1, repeats)):

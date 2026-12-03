@@ -1,21 +1,18 @@
 #!/usr/bin/env python3
-"""Synthetic qwen4exp GGUF files with random weights, at any shape, in the per-tensor type mix of an Unsloth UD file.
+"""Small synthetic qwen4exp GGUF files with random weights, in the per-tensor type mix of an Unsloth UD file.
 
-Why: the engine is compiled for one model shape (include/strata/core/geometry.hpp).  To check that a build for another shape
-loads and runs, there has to be a file of that shape.  The writer in gguf_writer.py holds every tensor in memory and knows
-only F32, F16 and Q2_0; this one streams, and writes the types the UD files use (Q8_0, Q4_K, Q5_K, Q6_K, Q5_0, Q5_1, IQ4_NL,
-IQ4_XS, IQ3_S, BF16, F32).  The weights are random bytes with the scale fields of every block set to a fixed small number, so
-the dequantized values stay in a few hundredths and the activations stay finite; nothing here quantizes anything.
+Why: the install and preparation paths need a real GGUF that the tokenizer, the metadata and the pack preflight can read and
+that is small enough to write beside a test.  The writer in gguf_writer.py holds every tensor in memory and knows only F32,
+F16 and Q2_0; this one streams, and writes the types the UD files use (Q8_0, Q4_K, Q5_K, Q6_K, Q5_0, Q5_1, IQ4_NL, IQ4_XS,
+IQ3_S, BF16, F32).  The weights are random bytes with the scale fields of every block set to a fixed small number, so the
+dequantized values stay in a few hundredths and the activations stay finite; nothing here quantizes anything.
 
     python tools/q4geo_synth.py --shape q4_lite --layers 8 --vocab 8192 --recipe ud-q4k --out /data/synth/lite.gguf
-    python tools/q4geo_synth.py --shape q4_lite --layers 8 --header out.hpp          # the geometry header for that file
-    python tools/q4geo_synth.py --from-gguf some.gguf --header out.hpp              # day one: a geometry header from a real file
     python tools/q4geo_synth.py --list
 
-The layout (tensor names and shapes) is core/family_layout.hpp's for qwen4exp.  The PLE / n-gram tables of Flash-Next are NOT
-written (their hash constants are compiled in and the table is 28 GB): run the engine with --no-ple on these files.
-
-The geometry header written by --header is what -DSTRATA_GEOMETRY_FILE=<path> takes.
+The layout (tensor names and shapes) is the qwen4exp family's.  The PLE / n-gram table is written small by default (16
+primes, about 1.6M rows) so a test file stays small; `--ple full` writes Flash-Next's 320001536 rows (about 28 GB), and
+`--ple none` leaves the key out (run the engine with --no-ple on such a file).
 """
 from __future__ import annotations
 
@@ -329,10 +326,10 @@ def metadata(s: dict, vocab: int, name: str) -> GGUFWriter:
     return w
 
 
-def write_gguf(path: pathlib.Path, s: dict, vocab: int, recipe: str, seed: int, name: str) -> dict:
+def write_gguf(path: pathlib.Path, s: dict, vocab: int, recipe: str, seed: int, name: str, ple: bool = True) -> dict:
     rng = np.random.default_rng(seed)
     w = metadata(s, vocab, name)
-    tl = all_tensors(s, vocab)
+    tl = all_tensors(s, vocab, ple)
     plan = []
     for n, sh, role in tl:
         layer = int(n.split(".")[1]) if n.startswith("blk.") else -1
@@ -364,70 +361,21 @@ def write_gguf(path: pathlib.Path, s: dict, vocab: int, recipe: str, seed: int, 
     return {"tensors": len(plan), "bytes": path.stat().st_size, "types": types}
 
 
-# ------------------------------------------------------------------ geometry header
-def header_text(s: dict, label: str, source: str) -> str:
-    f = FLASH
-    lines = [f"// {label}: written by tools/q4geo_synth.py from {source}.", "// Take it with -DSTRATA_GEOMETRY_FILE=<this file>.",
-             "#pragma once", "", "namespace strata::core {", "",
-             f'inline constexpr const char* kGeometryName = "{label}";',
-             "inline constexpr ModelGeometry kCompiledGeometry = [] {", "    ModelGeometry g;"]
-    m = [("n_embd", "n_embd"), ("n_layers", "n_layers"), ("qsa_interval", "qsa_interval"), ("n_head", "n_head"),
-         ("n_head_kv", "n_head_kv"), ("head_dim", "head_dim"), ("n_rot", "n_rot"), ("ssm_state", "ssm_state_size"),
-         ("ssm_k_heads", "ssm_k_heads"), ("ssm_v_heads", "ssm_v_heads"), ("ssm_d_conv", "ssm_d_conv"),
-         ("idx_q_heads", "idx_q_heads"), ("idx_key_dim", "idx_key_dim"), ("idx_block", "idx_block"), ("idx_top_k", "idx_top_k"),
-         ("hc", "hc"), ("hc_lr", "hc_lr"), ("n_expert", "n_expert"), ("n_expert_used", "n_expert_used"), ("n_ff", "n_ff")]
-    for k, c in m:
-        lines.append(f"    g.{c} = {s[k]};")
-    lines += ["    g.n_ff_shexp = g.n_ff;",
-              "    g.ssm_conv_channels = 2 * g.ssm_state_size * g.ssm_k_heads + g.ssm_state_size * g.ssm_v_heads;",
-              "    g.ssm_value_dim = g.ssm_state_size * g.ssm_v_heads;", "    return g;", "}();", "", "}  // namespace strata::core", ""]
-    return "\n".join(lines)
-
-
-def shape_from_gguf(path: str) -> dict:
-    from gguf_reader import GGUFFile
-    g = GGUFFile(pathlib.Path(path))
-    md = g.metadata
-    p = "qwen4exp."
-    gi = lambda k, d=None: int(md[p + k]) if (p + k) in md else d
-    s = dict(FLASH)
-    s.update(n_embd=gi("embedding_length"), n_layers=gi("block_count"), n_head=gi("attention.head_count"),
-             n_head_kv=gi("attention.head_count_kv"), head_dim=gi("attention.key_length", 256), n_rot=gi("rope.dimension_count", 64),
-             ssm_state=gi("ssm.state_size", 128), ssm_k_heads=gi("ssm.group_count", 16), ssm_v_heads=gi("ssm.time_step_rank", 48),
-             ssm_d_conv=gi("ssm.conv_kernel", 4), idx_q_heads=gi("attention.indexer.head_count", 4),
-             idx_key_dim=gi("attention.indexer.key_length", 128), idx_top_k=gi("attention.indexer.top_k", 2048),
-             hc=gi("hyper_connection.count", 4), hc_lr=gi("hyper_connection.low_rank", 320), n_expert=gi("expert_count"),
-             n_expert_used=gi("expert_used_count"), n_ff=gi("expert_feed_forward_length"),
-             qsa_interval=gi("full_attention_interval", 4))
-    cr = md.get(p + "attention.compress_ratios")
-    if cr:
-        nz = [int(x) for x in cr if int(x)]
-        if nz:
-            s["idx_block"] = nz[0]
-    s["conv_ch"] = 2 * s["ssm_state"] * s["ssm_k_heads"] + s["ssm_state"] * s["ssm_v_heads"]
-    s["value_dim"] = s["ssm_state"] * s["ssm_v_heads"]
-    return s
-
-
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--shape", choices=sorted(SHAPES), default="flash_next")
-    ap.add_argument("--layers", type=int, help="block_count of the file (a build for it needs a header with the same count)")
+    ap.add_argument("--layers", type=int, help="block_count of the file")
     ap.add_argument("--vocab", type=int, default=8192)
     ap.add_argument("--recipe", choices=RECIPES, default="ud-q4k")
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--out", help="the GGUF to write")
-    ap.add_argument("--header", help="write the geometry header for the shape (or --from-gguf) here")
-    ap.add_argument("--label", help="kGeometryName in the header (default: the shape, plus _<layers>l)")
-    ap.add_argument("--from-gguf", help="read the shape from this file's metadata instead of --shape")
     ap.add_argument("--exact-bf16", action="store_true", help="F32 tensors rounded to BF16 values and Q8_0 scale 2^-12: the pack's BF16 conversion is then lossless")
     ap.add_argument("--router-scale", type=float, default=1.0, help="multiply the router weights (default 1: the files of Q4-GEO2)")
     ap.add_argument("--exact-parts", default="", help="router, f32 (the other F32 tensors) and/or q8 (Q8_0 scale 2^-12): the BF16-exact parts of --exact-bf16")
     ap.add_argument("--tokenizer-from", help="a real qwen4exp GGUF (any shard 1): its tokenizer.* keys and PLE token ids go into the file, and --vocab becomes its vocabulary size")
     ap.add_argument("--list", action="store_true")
-    ap.add_argument("--small-ple", action="store_true",
-                    help="PLE head sizes of 16 small primes (a table of ~1.6M rows, ~50 MB) instead of Flash-Next's 320001536 rows (28 GB): the hash moduli are read from the file, so the engine runs it; "
-                         "for hosts where the sparse 28 GB table cannot be written (Windows)")
+    ap.add_argument("--ple", choices=("small", "full", "none"), default="small",
+                    help="PLE table: small (16 primes, ~1.6M rows, the default), full (Flash-Next's 320001536 rows, about 28 GB) or none (the key is left out)")
     ap.add_argument("--set", default="", help="comma list of field=value overrides of the shape (a bisection of one field), e.g. n_ff=1024,hc_lr=384")
     a = ap.parse_args()
     global EXACT_BF16
@@ -446,15 +394,10 @@ def main() -> int:
             s = shape(n)
             print(n, {k: s[k] for k in ("n_embd", "n_layers", "n_head", "n_head_kv", "ssm_v_heads", "hc_lr", "n_expert", "n_expert_used", "n_ff")})
         return 0
-    if a.from_gguf:
-        s = shape_from_gguf(a.from_gguf)
-        label = a.label or pathlib.Path(a.from_gguf).stem.replace("-", "_").lower()
-        src = a.from_gguf
-    else:
-        s = shape(a.shape, a.layers, **{k: int(v) for k, v in (kv.split("=") for kv in a.set.split(",") if kv)})
-        label = a.label or (a.shape + (f"_{a.layers}l" if a.layers else ""))
-        src = f"shape {a.shape}" + (f", {a.layers} layers" if a.layers else "")
-    if a.small_ple:
+    s = shape(a.shape, a.layers, **{k: int(v) for k, v in (kv.split("=") for kv in a.set.split(",") if kv)})
+    label = a.shape + (f"_{a.layers}l" if a.layers else "")
+    ple_mode = a.ple
+    if ple_mode == "small":
         global PLE_ROWS
         primes, n = [], 100003
         while len(primes) < 16:
@@ -463,13 +406,8 @@ def main() -> int:
             n += 2
         PLE_VOCAB[:] = primes
         PLE_ROWS = sum(primes)
-    if a.header:
-        pathlib.Path(a.header).write_text(header_text(s, label, src), encoding="utf8", newline="\n")
-        print(f"wrote {a.header} ({label})")
     if a.out:
-        if a.from_gguf:
-            raise SystemExit("--from-gguf is for --header")
-        info = write_gguf(pathlib.Path(a.out), s, a.vocab, a.recipe, a.seed, f"synthetic {label} ({a.recipe})")
+        info = write_gguf(pathlib.Path(a.out), s, a.vocab, a.recipe, a.seed, f"synthetic {label} ({a.recipe})", ple=ple_mode != "none")
         print(f"wrote {a.out}: {info['tensors']} tensors, {info['bytes'] / 1e9:.2f} GB, types {info['types']}")
     return 0
 

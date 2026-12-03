@@ -277,12 +277,34 @@
     <path opacity="0.12" d="M4.2 8.2C4.2 7.1 5.1 6.2 6.2 6.2H9.3C9.1 5.8 9 5.3 9 4.8A2.8 2.8 0 1 1 14.6 4.8C14.6 5.3 14.5 5.8 14.3 6.2H17.2C18.3 6.2 19.2 7.1 19.2 8.2V10.7C19.6 10.5 20.1 10.4 20.6 10.4A2.8 2.8 0 1 1 20.6 16C20.1 16 19.6 15.9 19.2 15.7V18.8C19.2 19.9 18.3 20.8 17.2 20.8H6.2C5.1 20.8 4.2 19.9 4.2 18.8V15.5A2.2 2.2 0 1 0 4.2 11.1V8.2Z" fill="currentColor"></path>
     <path d="M4.2 8.2C4.2 7.1 5.1 6.2 6.2 6.2H9.3C9.1 5.8 9 5.3 9 4.8A2.8 2.8 0 1 1 14.6 4.8C14.6 5.3 14.5 5.8 14.3 6.2H17.2C18.3 6.2 19.2 7.1 19.2 8.2V10.7C19.6 10.5 20.1 10.4 20.6 10.4A2.8 2.8 0 1 1 20.6 16C20.1 16 19.6 15.9 19.2 15.7V18.8C19.2 19.9 18.3 20.8 17.2 20.8H6.2C5.1 20.8 4.2 19.9 4.2 18.8V15.5A2.2 2.2 0 1 0 4.2 11.1V8.2Z" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"></path>
   </symbol>
-  <symbol id="i-family-qwen" viewBox="0 0 24 24" fill="none">
+  <symbol id="i-family-edge0" viewBox="0 0 24 24" fill="none">
+<path opacity="0.12" d="M2.75 9C2.75 4.75 4.75 2.75 9 2.75H15C19.25 2.75 21.25 4.75 21.25 9V15C21.25 19.25 19.25 21.25 15 21.25H9C4.75 21.25 2.75 19.25 2.75 15V9Z" fill="currentColor"/>
+<path d="M2.75 9C2.75 4.75 4.75 2.75 9 2.75H15C19.25 2.75 21.25 4.75 21.25 9V15C21.25 19.25 19.25 21.25 15 21.25H9C4.75 21.25 2.75 19.25 2.75 15V9Z" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M8.6 8.6H8.9M15.1 8.6H15.4M8.6 15.1H8.9M15.1 15.1H15.4" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
+<path d="M8.75 8.75L15.25 15.25M15.25 8.75L8.75 15.25" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-dasharray="1.6 2.2"/>
+</symbol>
+<symbol id="i-family-hy" viewBox="0 0 24 24" fill="none">
+<path opacity="0.12" d="M2.75 9C2.75 4.75 4.75 2.75 9 2.75H15C19.25 2.75 21.25 4.75 21.25 9V15C21.25 19.25 19.25 21.25 15 21.25H9C4.75 21.25 2.75 19.25 2.75 15V9Z" fill="currentColor"/>
+<path d="M2.75 9C2.75 4.75 4.75 2.75 9 2.75H15C19.25 2.75 21.25 4.75 21.25 9V15C21.25 19.25 19.25 21.25 15 21.25H9C4.75 21.25 2.75 19.25 2.75 15V9Z" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M7 9.4H17M7 12H17M7 14.6H17" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+<path d="M16.9 17.4H17.2" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
+</symbol>
+<symbol id="i-family-qwen" viewBox="0 0 24 24" fill="none">
     <path opacity="0.12" d="M2.75 9C2.75 4.75 4.75 2.75 9 2.75H15C19.25 2.75 21.25 4.75 21.25 9V15C21.25 19.25 19.25 21.25 15 21.25H9C4.75 21.25 2.75 19.25 2.75 15V9Z" fill="currentColor"></path>
 <path d="M2.75 9C2.75 4.75 4.75 2.75 9 2.75H15C19.25 2.75 21.25 4.75 21.25 9V15C21.25 19.25 19.25 21.25 15 21.25H9C4.75 21.25 2.75 19.25 2.75 15V9Z" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"></path>
 <path d="M16.4 11.6C16.4 9.17 14.43 7.2 12 7.2C9.57 7.2 7.6 9.17 7.6 11.6C7.6 14.03 9.57 16 12 16C12.6 16 13.2 15.88 13.7 15.66" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"></path>
 <path d="M13.6 13.4L16.8 16.8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"></path>
   </symbol>
+  <!-- Ternary Bonsai's own mark, from assets/bonsai-logo.svg in prism-ml/Ternary-Bonsai-2.5-27B-GGUF (Apache-2.0),
+       recoloured to currentColor so it follows the shell's ink like every other family glyph. -->
+  <symbol id="i-family-bonsai" viewBox="0 0 24 15" fill="none">
+    <path fill="currentColor" d="M15.1304 6.25864H12L14.087 10.4311L6.78261 14.6035H16.1739L20.3478 10.4311L15.1304 6.25864Z"></path>
+    <path fill="currentColor" d="M16.7826 6.25866H24V8.34488H19.4022L16.7826 6.25866Z"></path>
+    <path fill="currentColor" d="M0 6.25866H10.837L11.8804 8.34488H0V6.25866Z"></path>
+    <path fill="currentColor" d="M5.21739 3.12933H20.8696V5.21555H5.21739V3.12933Z"></path>
+    <path fill="currentColor" d="M10.4348 0H17.7391V2.08622H10.4348V0Z"></path>
+  </symbol>
+
   <symbol id="i-quote" viewBox="0 0 24 24" fill="none">
     <path opacity="0.12" d="M4.75 7.75C4.75 6.51 5.76 5.5 7 5.5H9.25C10.49 5.5 11.5 6.51 11.5 7.75V10C11.5 11.24 10.49 12.25 9.25 12.25H7C5.76 12.25 4.75 11.24 4.75 10V7.75ZM13.25 7.75C13.25 6.51 14.26 5.5 15.5 5.5H17.75C18.99 5.5 20 6.51 20 7.75V10C20 11.24 18.99 12.25 17.75 12.25H15.5C14.26 12.25 13.25 11.24 13.25 10V7.75Z" fill="currentColor"></path>
     <path d="M9.25 12.25H7C5.76 12.25 4.75 11.24 4.75 10V7.75C4.75 6.51 5.76 5.5 7 5.5H9.25C10.49 5.5 11.5 6.51 11.5 7.75V11.25C11.5 14.4 9.85 16.85 7 18.25M17.75 12.25H15.5C14.26 12.25 13.25 11.24 13.25 10V7.75C13.25 6.51 14.26 5.5 15.5 5.5H17.75C18.99 5.5 20 6.51 20 7.75V11.25C20 14.4 18.35 16.85 15.5 18.25" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"></path>

@@ -766,7 +766,7 @@ fn control_engine_notice(dir: &Path) -> (bool, String) {
     let empty = std::env::temp_dir().join(format!("strata-self-test-components-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&empty);
     let mut cmd = Command::new(&python);
-    cmd.arg(dir.join("strata.py")).args(["components", "engine", "--backend", "cuda", "--output", "json"])
+    cmd.arg(dir.join("strata.py")).args(["components", "engine", "--backend", "vulkan", "--output", "json"])
         .arg("--components-dir").arg(&empty).current_dir(dir)
         .env_remove("PYTHONHOME").env_remove("PYTHONPATH")
         .env("PYTHONNOUSERSITE", "1").env("PYTHONDONTWRITEBYTECODE", "1").env("STRATA_NO_ACQUIRE", "1");

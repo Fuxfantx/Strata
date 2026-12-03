@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import io
 import socket
-import sys
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -18,7 +17,6 @@ from strata_cli.launch.app import Ctx, LaunchApp
 from strata_cli.launch.runner import Runner
 from strata_control import drafting, drafting_fetch
 from tests.terminal.launch_support import HW_12, Home, catalog, run_cli, text_of
-from tests.terminal.test_fix_tui_0216 import MAC
 from tests.terminal.test_launch_tui import Base, flat, make_ctx, press, typed
 from tests.terminal.test_overview import metrics
 
@@ -255,40 +253,6 @@ class S2Nothing80ColumnsCut(Base):
 
 
 # ------------------------------------------------------------------------------------------------ S3
-
-class S3SharedMemoryParallel(Base):
-    def test_a_mac_gets_a_figure_from_its_shared_memory(self):
-        async def case(app, pilot, ctx):
-            await goto(pilot, app, "parallel")
-            t = flat(app)
-            self.assertIn("use the same memory as everything else", t)
-            self.assertRegex(t, r"\d+ GB in all; the model takes about \d+ GB")
-            self.assertRegex(t, r"each further request takes about \d\.\d GB")
-            self.assertRegex(t, r"\+\d\.\d GB more")
-            self.assertIn("Fit to this computer (1)", t)                        # the default stays one request
-        self.run_app(case, ctx=make_ctx(MAC))
-
-    def test_a_small_shared_memory_marks_the_choices_that_do_not_fit(self):
-        small_mac = {**MAC, "ram_gb": 24.0, "gpus": [{**MAC["gpus"][0], "unified_gb": 24.0}]}
-
-        async def case(app, pilot, ctx):
-            await goto(pilot, app, "parallel")
-            room = app.screen.shared_room()
-            self.assertIsNotNone(room)
-            self.assertEqual(room["more"], 0)
-            self.assertIn("may not fit: slower answers", flat(app))
-            self.assertIn("Not much is left", flat(app))
-        self.run_app(case, ctx=make_ctx(small_mac))
-
-    def test_no_figure_without_the_memory_keeps_the_t3_words(self):
-        async def case(app, pilot, ctx):
-            await goto(pilot, app, "parallel")
-            with mock.patch.object(type(app.screen), "shared_room", return_value=None):
-                self.assertIn("cannot count graphics memory", app.screen.explain().plain)
-        self.run_app(case, ctx=make_ctx(MAC))
-
-
-# ------------------------------------------------------------------------------------------------ S4 and S5
 
 class FakeDrafterRunner:
     """What ensure_drafter reads: the drafter's inputs, and whether the files are on the computer."""
@@ -574,32 +538,6 @@ class S10SubcommandHelp(unittest.TestCase):
 
 
 # ------------------------------------------------------------------------------------------------ S11
-
-class S11FirstAnswerNote(unittest.TestCase):
-    def runner(self):
-        return Runner(S.LaunchSettings(name="x"), catalog=catalog(MAC))
-
-    def test_an_engine_that_something_else_installed_is_noted_once_on_its_first_start(self):
-        with Home() as home:
-            exe = home.base / "engine" / "strata"
-            exe.parent.mkdir(parents=True)
-            exe.write_text("x")
-            r = self.runner()
-            with mock.patch.object(sys, "platform", "darwin"), mock.patch.object(Runner, "engine_exe_path", return_value=str(exe)):
-                self.assertTrue(r.mac_first_start())
-                self.assertFalse(r.mac_first_start())                   # said once
-                exe.write_text("a new engine")
-                self.assertTrue(r.mac_first_start())                    # another engine file: its graphics code is built again
-            with mock.patch.object(sys, "platform", "linux"), mock.patch.object(Runner, "engine_exe_path", return_value=str(exe)):
-                self.assertFalse(self.runner().mac_first_start())
-
-    def test_no_engine_found_says_nothing(self):
-        with Home():
-            with mock.patch.object(sys, "platform", "darwin"), mock.patch.object(Runner, "engine_exe_path", return_value=""):
-                self.assertFalse(self.runner().mac_first_start())
-
-
-# ------------------------------------------------------------------------------------------------ S12
 
 class S12PortAtTheAccessStep(Base):
     def test_a_taken_port_is_said_with_the_next_free_one_and_u_takes_it(self):

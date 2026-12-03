@@ -43,8 +43,8 @@ class OnlyTheMonitor(unittest.TestCase):
         with mock.patch.object(t.os, "name", "posix"), mock.patch.object(t, "_AmdWin") as win:
             self.assertIsInstance(t.monitor_reader(0, amd=True), t._Amd)
             win.assert_not_called()
-        with mock.patch.object(t.os, "name", "nt"), mock.patch.object(t, "_AmdWin") as win, mock.patch.object(t, "_Nvml"), mock.patch.object(t, "_Metal"):
-            t.monitor_reader(0, amd=False)                                       # NVIDIA / Metal: never ADL2
+        with mock.patch.object(t.os, "name", "nt"), mock.patch.object(t, "_AmdWin") as win, mock.patch.object(t, "_Nvml"):
+            t.monitor_reader(0, amd=False)                                       # NVIDIA: never ADL2
             win.assert_not_called()
 
 

@@ -119,8 +119,8 @@ class OtherSystemsKeepTheirAnswers(unittest.TestCase):
         bad = []
         for rel in ("strata_control", "strata_cli", "serve"):
             for path in (root / rel).rglob("*.py"):
-                # mac_fit.py is macOS only; engine_component's one call is behind sys.platform.startswith("linux") on the same line
-                if path.name.startswith("test_") or path.name in ("sysinfo.py", "mac_fit.py"):
+                # engine_component's one call is behind sys.platform.startswith("linux") on the same line
+                if path.name.startswith("test_") or path.name == "sysinfo.py":
                     continue
                 for number, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
                     if line.lstrip().startswith("#") or "`platform." in line:

@@ -1,5 +1,5 @@
 """OWN-5: build sd-cli on a test box the way setup.py's build_image_engine does (tools/image/qimage.py's CMake
-definitions, Release, the native runner applied on CUDA / HIP), in this lane's own folder.
+definitions, Release), in this lane's own folder.
 
     python3 -I -B build_sd.py <root> <backend cuda|hip|vulkan|cpu> [arch] [--min-free-gb N] [--jobs N]
 
@@ -17,7 +17,6 @@ import subprocess
 import sys
 import tarfile
 import time
-import urllib.request
 from pathlib import Path
 
 
@@ -67,8 +66,6 @@ def main() -> int:
         tmp.rmdir()
     if not QI.source_ok(src):
         raise SystemExit("the unpacked source does not carry the pinned .strata-pin")
-    if backend in QI.NATIVE_BACKENDS:
-        sh([sys.executable, "-I", "-B", repo / "tools" / "image" / "sdcpp_native" / "apply.py", src])
     env = dict(os.environ)
     extra = []
     if backend == "hip":

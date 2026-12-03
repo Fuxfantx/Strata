@@ -7,7 +7,6 @@ stub's executable suffix is dropped; random API keys, run ids and times become f
 from __future__ import annotations
 
 import re
-from pathlib import Path
 
 KEY = re.compile(r"\b(sk-[A-Za-z0-9_-]{8,}|strata-[A-Za-z0-9]{24,})\b")
 

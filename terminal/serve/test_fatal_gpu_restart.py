@@ -2,7 +2,6 @@
 server starts it again on the next request; three such deaths within ten minutes stop the restarts with a plain 503 text.
 CPU only, no engine: the server's bookkeeping is called on a stand-in."""
 import sys
-import time
 import types
 import unittest
 from pathlib import Path

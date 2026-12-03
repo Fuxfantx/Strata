@@ -97,6 +97,13 @@ test('headless CDP visual browser opens staged HTML, snapshots @eN refs, glides 
     animationDelayMs: 10,
   });
 
+  /* The host suite points USERPROFILE at a scratch home (scripts/test.mjs) so no test touches the owner's profile. Edge uses USERPROFILE to
+   * work out its default data directory and, when it cannot, refuses --remote-debugging-port as if no --user-data-dir were given. The browser's
+   * own profile is already a temp folder, so lifting that one variable for the launch keeps the suite isolated and still runs the real browser;
+   * without this the full suite fails here on every Windows machine where Edge is installed. */
+  const userProfile = process.env.USERPROFILE;
+  delete process.env.USERPROFILE;
+
   try {
     const sampleHtml = `<!doctype html>
 <html>
@@ -134,5 +141,6 @@ test('headless CDP visual browser opens staged HTML, snapshots @eN refs, glides 
   } finally {
     await manager.close();
     await new Promise(r => server.close(r));
+    if (userProfile !== undefined) process.env.USERPROFILE = userProfile;
   }
 });

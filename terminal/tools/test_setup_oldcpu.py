@@ -24,6 +24,7 @@ def cpuinfo(flags: str):
     return mock.patch("builtins.open", lambda *a, **k: io.StringIO(f"model name\t: Old Xeon\nflags\t\t: {flags}\n"))
 
 
+@unittest.skipIf(setup.is_arm64(), "x86 CPU flags: this branch's CPU probe reads ARM64 registers")
 class FloorTest(unittest.TestCase):
     def setUp(self):
         self.env = mock.patch.dict(os.environ, {"STRATA_ISA_FLOOR": ""})

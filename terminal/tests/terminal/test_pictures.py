@@ -9,7 +9,6 @@ import hashlib
 import io
 import json
 import os
-import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -105,7 +104,6 @@ class FetchInOwnFolder(unittest.TestCase):
         self.assertEqual(lay.config.read_bytes(), cfg_before, "the run config is the caller's to write")
         self.assertFalse((self.base / "Strata-data").exists(), "no second data folder")
 
-    @unittest.skipIf(sys.platform == "darwin", 'NVIDIA / AMD picture-reader rules, asked on a Mac host')
     def test_the_section_is_the_one_setup_writes_for_this_card(self):
         lay = Layout(self.base)
         small = lay.fetch(hardware={"vram_gb": 12, "make": "nvidia", "arch": 120})["vision"]
@@ -137,7 +135,6 @@ class FetchInOwnFolder(unittest.TestCase):
         self.assertTrue(result["fetched"], "downloaded because the copy there is not the pinned file")
         self.assertEqual(wrong.read_bytes(), BODY, "the bad copy was replaced by the checked download")
 
-    @unittest.skipIf(sys.platform == "darwin", 'NVIDIA / AMD picture-reader rules, asked on a Mac host')
     def test_the_path_the_run_config_names_is_kept_when_its_folder_is_there(self):
         lay = Layout(self.base, with_vision=True)
         named = Path(json.loads(lay.config.read_text())["vision"]["mmproj"])
@@ -234,12 +231,26 @@ class Families(unittest.TestCase):
         g = Path("Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf")
         self.assertEqual(pictures.family_of({}, g, "swift"), "swift")
         self.assertEqual(pictures.family_of({}, g, "qwen36"), None)
-        self.assertEqual(pictures.family_of({}, g, "nvfp4"), None)
+        self.assertEqual(pictures.family_of({}, g, "deepseek"), None)
         self.assertEqual(pictures.family_of({"model_name": "iq3_s"}, g), "qwen", "a hand-made name still gets the original's file")
         self.assertEqual(pictures.family_of({"model_name": "swift-1.5-iq3_s"}, g), "swift")
         self.assertEqual(pictures.family_of({}, Path("Swift-Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf")), "swift")
         self.assertIsNone(pictures.family_of({"model_name": "qwen3.6-35b-a3b-q8_0"}, Path("Qwen3.6-35B-A3B-Q8_0.gguf")))
         self.assertIsNone(pictures.family_of({"arch": "deepseek41"}, None))
+
+    def test_an_own_path_family_never_gets_a_flash_next_reader(self):
+        # the run config's arch decides, not just the name: Bonsai (qwen35) pins a reader per release and Hy4 (hy_v4_flash) ships none,
+        # so a name that matched no rule above (both of these used to fall through to the original's mmproj) is not the original's
+        self.assertIsNone(pictures.family_of({"model_name": "ternary-bonsai-2.5-ptq1_0", "arch": "qwen35"},
+                                             Path("Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf")))
+        self.assertIsNone(pictures.family_of({"model_name": "ternary-bonsai-2-q2_0", "arch": "qwen35"},
+                                             Path("Ternary-Bonsai-2-27B-Q2_0.gguf")))
+        self.assertIsNone(pictures.family_of({"model_name": "hy4-flash-uncensored-compact", "arch": "hy_v4_flash"},
+                                             Path("Hy4-flash-Uncensored-Compact-00001-of-00002.gguf")))
+        self.assertIsNone(pictures.family_of({"arch": "qwen35moe"}, Path("Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf")))
+        # the Flash-Next families keep the original's reader (Swift its own), and a config with no arch still goes by its names
+        self.assertEqual(pictures.family_of({"arch": "qwen4exp"}, Path("Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf")), "qwen")
+        self.assertEqual(pictures.family_of({"arch": "qwen4exp", "model_name": "swift-1.5-iq3_s"}, None), "swift")
 
     def test_the_pins_are_the_ones_setup_downloads(self):
         for name, projector, repo in (("qwen", pictures.QWEN, "ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF"), ("swift", pictures.SWIFT, "ukisai/Swift-1.5-Qwen3.8-Flash-Next-GSQ-RCO-GGUF")):
@@ -283,7 +294,6 @@ class ReaderRule(unittest.TestCase):
         self.addCleanup(self._tmp.cleanup)
         self.engine = Path(self._tmp.name)
         self.cpu = "strata-vision.exe" if os.name == "nt" else "strata-vision"
-        self.hip = "strata-vision-hip.exe" if os.name == "nt" else "strata-vision-hip"
 
     def make(self, *names, build=None):
         for n in names:
@@ -294,29 +304,21 @@ class ReaderRule(unittest.TestCase):
     def section(self, asked="yes", **hw):
         return pictures.reader_section(self.engine, Path("/m/mm.gguf"), Path("/m/a.gguf"), asked, hw)
 
-    @unittest.skipIf(sys.platform == "darwin", 'NVIDIA / AMD picture-reader rules, asked on a Mac host')
-    def test_amd_gets_the_gpu_reader_with_the_cpu_one_behind_it_from_24_gb(self):
-        self.make(self.cpu, self.hip, build={"vision_archs": "gfx1201;gfx1100"})
-        s, _ = self.section(vram_gb=32, make="amd", arch="gfx1201")
-        self.assertEqual((s["gpu"], Path(s["exe"]).name, Path(s["cpu_exe"]).name), (True, self.hip, self.cpu))
-        s, _ = self.section(vram_gb=16, make="amd", arch="gfx1201")
-        self.assertEqual((s["gpu"], Path(s["exe"]).name), (False, self.cpu), "a 16 GB card reads on the CPU")
-        s, note = self.section("gpu", vram_gb=32, make="amd", arch="gfx1030")
-        self.assertFalse(s["gpu"])
-        self.assertIn("gfx1030", note)
-
-    @unittest.skipIf(sys.platform == "darwin", 'NVIDIA / AMD picture-reader rules, asked on a Mac host')
-    def test_nvidia_reader_the_build_has_no_code_for_runs_on_the_cpu(self):
-        self.make(self.cpu, build={"vision_archs": "86;89", "ptx": False})
-        s, note = self.section("gpu", vram_gb=48, make="nvidia", arch=75)
-        self.assertFalse(s["gpu"])
-        self.assertIn("sm_75", note)
-        s, _ = self.section("gpu", vram_gb=48, make="nvidia", arch=86)
-        self.assertTrue(s["gpu"])
+    def test_the_one_program_reads_on_the_gpu_from_24_gb_with_itself_behind_it(self):
+        self.make(self.cpu)
+        s, note = self.section(vram_gb=32)
+        self.assertEqual((s["gpu"], Path(s["exe"]).name, Path(s["cpu_exe"]).name), (True, self.cpu, self.cpu))
+        self.assertEqual(note, "")
+        s, _ = self.section(vram_gb=16)
+        self.assertEqual((s["gpu"], Path(s["exe"]).name), (False, self.cpu), "a 16 GB card reads on the processor")
+        self.assertNotIn("cpu_exe", s)
+        self.assertIn("threads", s)
+        s, _ = self.section("gpu", vram_gb=16)
+        self.assertTrue(s["gpu"], "--vision gpu is kept")
 
     def test_off_and_no_reader(self):
         self.make()
-        self.assertEqual(self.section("yes", vram_gb=12, make="nvidia")[0], None)
+        self.assertEqual(self.section("yes", vram_gb=12)[0], None)
         self.make(self.cpu)
         self.assertIsNone(pictures.reader_section(self.engine, Path("m"), Path("g"), "no", {})[0])
 

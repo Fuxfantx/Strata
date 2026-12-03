@@ -1,0 +1,385 @@
+#version 450
+
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_control_flow_attributes : require
+#if defined(KV_Q4_0) || defined(KV_Q5_0) || defined(KV_Q5_1) || defined(KV_Q8_0)
+#define KV_QUANT 1
+#extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
+#extension GL_EXT_shader_8bit_storage : require
+#endif
+
+// Tiled online-softmax attention, for the non-flash path on this driver.
+//
+// One workgroup owns up to 16 query rows (a group of heads x tokens of one language) and walks the key/value
+// cache one 64-key tile at a time, keeping the online (m, l, acc) state in workgroup storage and registers.  The
+// per-dispatch work is bounded by the cache length only through a loop of bounded iterations; the shader itself is
+// short, which is the property the flash kernel lacks on this driver.
+//
+// A key tile whose mask is entirely -inf is skipped before a single K or V element is read.  That is where the
+// causal prefill spends its time: at a 100-token prompt the cache addresses 256 cells but only the first 100 can be
+// live, and the last 64-token tiles of a prefill are usually empty.
+//
+// Query rows are (head, token) pairs so that the keys a workgroup reads are shared by every row.  The tile shapes
+// are compile-time: QT rows x KT keys x DP depth per QK pass, VC keys per V pass.
+
+#define QT 16
+#define KT 64
+#define DP 64
+#define VC 8
+#define WG 256
+
+// One thread owns 4 scores of a 2x2 (row, key) tile in the QK pass: threads with the same row pair are laid out
+// so the 32 of them cover the 64 keys.  In the V pass a thread owns 4 rows x 8 dims of the output, so the whole
+// workgroup covers the 16 rows x 512 dims with one store each.
+#define VD4 128u   // v dims / 4, fixed at 512
+
+layout(local_size_x = WG, local_size_y = 1, local_size_z = 1) in;
+
+// A quantised cache stores each row as blocks of 32 (q4_0/q5_0/q5_1/q8_0 differ only in the block layout).  The shader
+// reads a block at a time, so the dequantised K/V tile never exists in memory outside the workgroup's shared staging.
+#if defined(KV_QUANT)
+#if defined(KV_Q4_0)
+struct attn_kv_block {
+    float16_t d;
+    uint8_t   qs[16];
+};
+#elif defined(KV_Q5_0)
+struct attn_kv_block {
+    float16_t d;
+    uint8_t   qh[4];
+    uint8_t   qs[16];
+};
+#elif defined(KV_Q5_1)
+struct attn_kv_block {
+    float16_t d;
+    float16_t m;
+    uint8_t   qh[4];
+    uint8_t   qs[16];
+};
+#elif defined(KV_Q8_0)
+struct attn_kv_block {
+    float16_t d;
+    int8_t    qs[32];
+};
+#endif
+layout(binding = 0, std430) readonly buffer QBuf { float    q[];      };
+layout(binding = 1, std430) readonly buffer KBuf { attn_kv_block k[]; };
+layout(binding = 2, std430) readonly buffer VBuf { attn_kv_block v[]; };
+#else
+layout(binding = 0, std430) readonly buffer QBuf { float    q[];      };
+layout(binding = 1, std430) readonly buffer KBuf { float16_t k[];     };
+layout(binding = 2, std430) readonly buffer VBuf { float16_t v[];     };
+#endif
+layout(binding = 3, std430) readonly buffer MBuf { float    mask[];   };
+layout(binding = 4, std430) readonly buffer SBuf { float    sinks[];  };
+layout(binding = 5, std430) writeonly buffer DBuf { float   dst[];    };
+
+#if defined(PARAM_BLOCK_ENABLED)
+#define PARAM_BLOCK_BINDING 12
+layout (binding = PARAM_BLOCK_BINDING, std430) readonly buffer Params {
+#else
+layout (push_constant) uniform Params {
+#endif
+    uint  n_tokens;
+    uint  n_heads;
+    uint  n_kv;      // cells the mask addresses
+    uint  kv_limit;  // cells to scan, <= n_kv
+    uint  tp;        // tokens in a query row group
+    uint  hg;        // heads in a query row group
+    uint  n_rows;    // tp * hg
+    uint  d;         // qk head dim
+    uint  dv;        // v head dim (512)
+    uint  q_nb1;     // q head stride, floats
+    uint  q_nb2;     // q token stride, floats
+    uint  k_nb2;     // k key stride: f16 elements, or quantised blocks
+    uint  v_nb2;     // v key stride: f16 elements, or quantised blocks
+    uint  m_nb1;     // mask token stride, floats
+    float scale;
+    uint  has_sinks;
+} p;
+
+shared vec4  qsh[QT][DP/4];
+shared vec4  kvsh[(KT*DP)/4];   // K pass: [KT][DP/4]; V pass: [VC][VD4]
+shared float sc[QT][KT];
+shared float row_m[QT];
+shared float row_l[QT];
+shared float row_s[QT];
+shared uint  tile_live;
+
+// One 4-element group of a quantised block, at within-block offset j (a multiple of 4).  The group never crosses a block,
+// so no dequantised copy is made and the scale (and offset for q5_1) is applied to four values.
+#if defined(KV_QUANT)
+vec4 attn_dequant4(attn_kv_block b, uint j) {
+#if defined(KV_Q4_0)
+    const uint jj = j & 31u;
+    const uint sh = (jj & 16u) != 0u ? 4u : 0u;
+    const uint o  = jj & 15u;
+    const uvec4 u = (uvec4(uint(b.qs[o + 0]), uint(b.qs[o + 1]), uint(b.qs[o + 2]), uint(b.qs[o + 3])) >> sh) & uvec4(15u);
+    return (vec4(u) - 8.0) * float(b.d);
+#elif defined(KV_Q5_0) || defined(KV_Q5_1)
+    const uint jj = j & 31u;
+    const uint sh = (jj & 16u) != 0u ? 4u : 0u;
+    const uint o  = jj & 15u;
+    const uint qh = uint(b.qh[0]) | (uint(b.qh[1]) << 8) | (uint(b.qh[2]) << 16) | (uint(b.qh[3]) << 24);
+    uvec4 q;
+    q.x = ((uint(b.qs[o + 0]) >> sh) & 15u) | (((qh >> (jj + 0u)) & 1u) << 4);
+    q.y = ((uint(b.qs[o + 1]) >> sh) & 15u) | (((qh >> (jj + 1u)) & 1u) << 4);
+    q.z = ((uint(b.qs[o + 2]) >> sh) & 15u) | (((qh >> (jj + 2u)) & 1u) << 4);
+    q.w = ((uint(b.qs[o + 3]) >> sh) & 15u) | (((qh >> (jj + 3u)) & 1u) << 4);
+#if defined(KV_Q5_0)
+    return (vec4(q) - 16.0) * float(b.d);
+#else
+    return vec4(q) * float(b.d) + float(b.m);
+#endif
+#elif defined(KV_Q8_0)
+    const uint jj = j & 31u;
+    return vec4(float(b.qs[jj + 0]), float(b.qs[jj + 1]), float(b.qs[jj + 2]), float(b.qs[jj + 3])) * float(b.d);
+#endif
+}
+#endif
+
+vec4 k_load4(uint base, uint d) {
+#if defined(KV_QUANT)
+    return attn_dequant4(k[base + (d >> 5u)], d);
+#else
+    return vec4(float(k[base + d + 0]), float(k[base + d + 1]), float(k[base + d + 2]), float(k[base + d + 3]));
+#endif
+}
+
+vec4 v_load4(uint base, uint d) {
+#if defined(KV_QUANT)
+    return attn_dequant4(v[base + (d >> 5u)], d);
+#else
+    return vec4(float(v[base + d + 0]), float(v[base + d + 1]), float(v[base + d + 2]), float(v[base + d + 3]));
+#endif
+}
+
+// Add the mask to one scaled score.  A row that does not exist in this dispatch (the last partial token group or
+// the last partial head group) and a cell past kv_limit both contribute exactly zero to the softmax, which is
+// written as zero here rather than -inf so the V pass multiplies it without a NaN.
+void put_score(uint r, uint key, float dotv, uint c0) {
+    // magic-div-not-applicable: tp is 1..16 and these divides map one row index per write, not one per element.
+    const uint t0 = gl_WorkGroupID.x * p.tp;
+    const uint h0 = gl_WorkGroupID.y * p.hg;
+    const uint tok = t0 + r % p.tp;
+    const uint h   = h0 + r / p.tp;
+    float val = 0.0;
+    if (r < p.n_rows && tok < p.n_tokens && h < p.n_heads) {
+        const uint c = c0 + key;
+        if (c < p.kv_limit) {
+            const float mv = mask[tok*p.m_nb1 + c];
+            val = mv > -1.0e30 ? dotv*p.scale + mv : -3.0e38;
+        } else {
+            val = -3.0e38;
+        }
+    }
+    sc[r][key] = val;
+}
+
+void main() {
+    const uint tid = gl_LocalInvocationIndex;
+    const uint t0  = gl_WorkGroupID.x * p.tp;
+    const uint h0  = gl_WorkGroupID.y * p.hg;
+
+    if (tid < QT) {
+        row_m[tid] = -3.0e38;
+        row_l[tid] = 0.0;
+        row_s[tid] = 0.0;
+    }
+    barrier();
+
+    // score-pass tile: rows 2rp, 2rp+1 and keys 2kp, 2kp+1
+    const uint rp = tid / 32;   // 0..7
+    const uint kp = tid % 32;   // 0..31
+    const uint sr0 = 2*rp, sr1 = sr0 + 1;
+    const uint sk0 = 2*kp, sk1 = sk0 + 1;
+
+    // V-pass/output tile: rows 4rg..4rg+3 and dims 8dg..8dg+7
+    const uint rg = tid / 64;   // 0..3
+    const uint dg = tid % 64;   // 0..63
+
+    float acc[4][8];
+    [[unroll]] for (uint i = 0; i < 4; ++i) {
+        [[unroll]] for (uint j = 0; j < 8; ++j) {
+            acc[i][j] = 0.0;
+        }
+    }
+
+    const uint n_tiles = (p.kv_limit + KT - 1) / KT;
+
+    for (uint tile = 0; tile < n_tiles; ++tile) {
+        const uint c0 = tile * KT;
+
+        // ---- is any cell of this key tile live for any row? ----
+        // magic-div-not-applicable: tp is 1..16 and these divides map one row index per write, not one per element.
+        bool live = false;
+        for (uint i = tid; i < p.n_rows*KT; i += WG) {
+            const uint r = i / KT, key = i % KT;
+            const uint c = c0 + key;
+            const uint tok = t0 + r % p.tp;
+            const uint h   = h0 + r / p.tp;
+            if (c < p.kv_limit && tok < p.n_tokens && h < p.n_heads) {
+                if (mask[tok*p.m_nb1 + c] > -1.0e30) {
+                    live = true;
+                }
+            }
+        }
+        if (tid == 0) { tile_live = 0; }
+        barrier();
+        if (live) { atomicOr(tile_live, 1u); }
+        barrier();
+        if (tile_live == 0) {
+            continue;
+        }
+
+        // ---- scores: QK over the whole head dim, one DP slice of K and Q at a time ----
+        // magic-div-not-applicable: tp is 1..16 and these divides map one row index per staged element.
+        float s00 = 0.0, s01 = 0.0, s10 = 0.0, s11 = 0.0;
+        for (uint d0 = 0; d0 < p.d; d0 += DP) {
+            for (uint i = tid; i < QT*(DP/4); i += WG) {
+                const uint r = i / (DP/4), e4 = i % (DP/4);
+                vec4 val = vec4(0.0);
+                const uint tok = t0 + r % p.tp;
+                const uint h   = h0 + r / p.tp;
+                if (r < p.n_rows && tok < p.n_tokens && h < p.n_heads && d0 + e4*4 < p.d) {
+                    const uint off = h*p.q_nb1 + tok*p.q_nb2 + d0 + e4*4;
+                    val = vec4(q[off], q[off+1], q[off+2], q[off+3]);
+                }
+                qsh[r][e4] = val;
+            }
+            for (uint i = tid; i < KT*(DP/4); i += WG) {
+                const uint key = i / (DP/4), e4 = i % (DP/4);
+                const uint c = c0 + key;
+                vec4 val = vec4(0.0);
+                if (c < p.kv_limit && d0 + e4*4 < p.d) {
+                    val = k_load4(c*p.k_nb2, d0 + e4*4);
+                }
+                kvsh[key*(DP/4) + e4] = val;
+            }
+            barrier();
+            [[unroll]] for (uint e4 = 0; e4 < DP/4; ++e4) {
+                const vec4 q0 = qsh[sr0][e4];
+                const vec4 q1 = qsh[sr1][e4];
+                const vec4 ka = kvsh[sk0*(DP/4) + e4];
+                const vec4 kb = kvsh[sk1*(DP/4) + e4];
+                s00 += dot(q0, ka);
+                s01 += dot(q0, kb);
+                s10 += dot(q1, ka);
+                s11 += dot(q1, kb);
+            }
+            barrier();
+        }
+
+        // ---- scores to probabilities, then the online (m, l) update ----
+        put_score(sr0, sk0, s00, c0);
+        put_score(sr0, sk1, s01, c0);
+        put_score(sr1, sk0, s10, c0);
+        put_score(sr1, sk1, s11, c0);
+        barrier();
+
+        if (tid < p.n_rows) {
+            float mx = -3.0e38;
+            for (uint key = 0; key < KT; ++key) {
+                mx = max(mx, sc[tid][key]);
+            }
+            if (mx > -1.0e30) {
+                const float mold = row_m[tid];
+                const float mnew = max(mold, mx);
+                float sum = 0.0;
+                for (uint key = 0; key < KT; ++key) {
+                    const float pv = exp(sc[tid][key] - mnew);
+                    sc[tid][key] = pv;
+                    sum += pv;
+                }
+                const float rs = mold > -1.0e30 ? exp(mold - mnew) : 0.0;
+                row_m[tid] = mnew;
+                row_l[tid] = row_l[tid]*rs + sum;
+                row_s[tid] = rs;
+            } else {
+                // no live cell for this row in this tile: keep the running (m, l, acc) as it is
+                for (uint key = 0; key < KT; ++key) {
+                    sc[tid][key] = 0.0;
+                }
+                row_s[tid] = 1.0;
+            }
+        } else if (tid < QT) {
+            row_s[tid] = 0.0;
+        }
+        barrier();
+
+        // ---- rescale the running output, then PV on this tile ----
+        {
+            const float rs0 = row_s[4*rg + 0];
+            const float rs1 = row_s[4*rg + 1];
+            const float rs2 = row_s[4*rg + 2];
+            const float rs3 = row_s[4*rg + 3];
+            [[unroll]] for (uint j = 0; j < 8; ++j) {
+                acc[0][j] *= rs0;
+                acc[1][j] *= rs1;
+                acc[2][j] *= rs2;
+                acc[3][j] *= rs3;
+            }
+        }
+
+        for (uint k0 = 0; k0 < KT; k0 += VC) {
+            for (uint i = tid; i < VC*VD4; i += WG) {
+                const uint kk = i / VD4, d4 = i % VD4;
+                const uint c = c0 + k0 + kk;
+                vec4 val = vec4(0.0);
+                if (c < p.kv_limit) {
+                    val = v_load4(c*p.v_nb2, d4*4);
+                }
+                kvsh[i] = val;
+            }
+            barrier();
+            [[unroll]] for (uint kk = 0; kk < VC; ++kk) {
+                const uint key = k0 + kk;
+                const float p0 = sc[4*rg + 0][key];
+                const float p1 = sc[4*rg + 1][key];
+                const float p2 = sc[4*rg + 2][key];
+                const float p3 = sc[4*rg + 3][key];
+                const vec4 va = kvsh[kk*VD4 + dg*2];
+                const vec4 vb = kvsh[kk*VD4 + dg*2 + 1];
+                acc[0][0] += p0*va.x; acc[0][1] += p0*va.y; acc[0][2] += p0*va.z; acc[0][3] += p0*va.w;
+                acc[0][4] += p0*vb.x; acc[0][5] += p0*vb.y; acc[0][6] += p0*vb.z; acc[0][7] += p0*vb.w;
+                acc[1][0] += p1*va.x; acc[1][1] += p1*va.y; acc[1][2] += p1*va.z; acc[1][3] += p1*va.w;
+                acc[1][4] += p1*vb.x; acc[1][5] += p1*vb.y; acc[1][6] += p1*vb.z; acc[1][7] += p1*vb.w;
+                acc[2][0] += p2*va.x; acc[2][1] += p2*va.y; acc[2][2] += p2*va.z; acc[2][3] += p2*va.w;
+                acc[2][4] += p2*vb.x; acc[2][5] += p2*vb.y; acc[2][6] += p2*vb.z; acc[2][7] += p2*vb.w;
+                acc[3][0] += p3*va.x; acc[3][1] += p3*va.y; acc[3][2] += p3*va.z; acc[3][3] += p3*va.w;
+                acc[3][4] += p3*vb.x; acc[3][5] += p3*vb.y; acc[3][6] += p3*vb.z; acc[3][7] += p3*vb.w;
+            }
+            barrier();
+        }
+    }
+
+    // ---- normalise; a sparse attention sink adds one term to the denominator ----
+    [[unroll]] for (uint i = 0; i < 4; ++i) {
+        const uint r = 4*rg + i;
+        // magic-div-not-applicable: tp is 1..16 and these divides map one row index per output, not one per element.
+        const uint tok = t0 + r % p.tp;
+        const uint h   = h0 + r / p.tp;
+        if (r >= p.n_rows || tok >= p.n_tokens || h >= p.n_heads) {
+            continue;
+        }
+        const float m = row_m[r];
+        const float sink = p.has_sinks != 0 ? sinks[h] : -3.0e38;
+        const float M = max(m, sink);
+        float nm = 0.0;
+        float den = 0.0;
+        if (m > -1.0e30) {
+            nm = exp(m - M);
+            den = row_l[r]*nm;
+        }
+        if (p.has_sinks != 0) {
+            den += exp(sink - M);
+        }
+        const float inv = den > 0.0 ? 1.0/den : 0.0;
+        // dst is [dv, n_tokens, n_heads], the layout the non-flash kqv matmul produces
+        const uint base = tok*p.dv + h*p.dv*p.n_tokens + dg*8;
+        [[unroll]] for (uint j = 0; j < 8; ++j) {
+            dst[base + j] = acc[i][j]*nm*inv;
+        }
+    }
+}

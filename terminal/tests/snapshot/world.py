@@ -43,9 +43,7 @@ CLEAR = ("STRATA_SETTINGS_FILE", "STRATA_CONNECTION_DIR", "CUDA_VISIBLE_DEVICES"
 
 
 def context_for(machine: Machine, model_set: ModelSet) -> int:
-    if machine.key == "nv_12gb_streaming":
-        return 65536
-    if machine.key == "mac_small":
+    if machine.key == "snapdragon_x":
         return 32768
     return 131072
 
@@ -99,7 +97,7 @@ class World:
     def info(self) -> dict:
         """What the app driver (Node) needs to know about this world; written next to it so the two sides read the same facts."""
         m = self.machine
-        platform = {"windows": "windows-x86_64", "linux": f"linux-{m.machine}", "macos": "macos-arm64"}[m.os]
+        platform = {"windows": f"windows-{m.machine}", "linux": f"linux-{m.machine}", "macos": "macos-arm64"}[m.os]
         family = self.mset.family
         return {"tag": self.tag, "family": family, "title": family, "modelName": self.mset.model_name, "model": self.mset.model, "sizeId": self.tag,
                 "configPath": str(self.config_path), "hardware": self.hardware_report(), "backend": m.backend, "platform": platform, "exe": str(self.exe),
@@ -135,7 +133,7 @@ class World:
             args += ["--resident-budget-gib", "24" if m.ram_gb < 100 else "48"]
         cfg = {"exe": str(self.exe), "args": args, "cwd": str(ROOT), "tokenizer": str(self.pack / "tokenizer"),
                "model_name": s.model_name, "log": str(self.install / f"strata-{self.tag}.log"), "lib_dirs": [], "port": 8080}
-        if m.backend in ("hip", "metal", "sycl"):
+        if m.backend in ("hip", "metal", "sycl", "vulkan"):
             cfg["backend"] = m.backend
         if m.cards > 1:
             cfg["gpu"] = list(range(m.cards))

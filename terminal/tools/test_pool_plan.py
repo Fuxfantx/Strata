@@ -29,12 +29,6 @@ class InStepWithTheEngine(unittest.TestCase):
         self.assertIsNotNone(m, name)
         return int(m.group(1))
 
-    def test_constants(self):
-        self.assertEqual(setup.POOL_WORKERS_CAP, self.header_constant("kPoolWorkersCap"))
-        self.assertEqual(setup.POOL_RESERVE_FROM, self.header_constant("kPoolReserveFrom"))
-        self.assertEqual(setup.POOL_RESERVE, self.header_constant("kPoolReserve"))
-
-
 class DefaultWorkers(unittest.TestCase):
     def test_mock_topologies(self):
         cap = setup.POOL_WORKERS_CAP

@@ -849,28 +849,19 @@ def new_stage(root: Path, prefix: str = "") -> Path:
 
 
 def _existing_engine_roots(components_root: Path, exclude: Path) -> list[Path]:
-    """Existing engine package folders under `<components>/engine/*` (and `<components>/shapes/*/engine/*`) to deduplicate against."""
+    """Existing engine package folders under `<components>/engine/*` to deduplicate against."""
     excl = longpath.long_path(exclude).resolve()
-    bases = [ec.engine_dir(components_root)]
-    shapes = components_root / "shapes"
-    if shapes.is_dir():
-        try:
-            for shape_dir in sorted(shapes.iterdir()):
-                if shape_dir.is_dir() and not shape_dir.name.startswith("."):
-                    bases.append(shape_dir / "engine")
-        except OSError:
-            pass
+    base = ec.engine_dir(components_root)
     roots: list[Path] = []
-    for base in bases:
-        if not base.is_dir():
-            continue
-        try:
-            for sub in sorted(base.iterdir()):
-                if sub.is_dir() and not sub.name.startswith("."):
-                    if longpath.long_path(sub).resolve() != excl:
-                        roots.append(sub)
-        except OSError:
-            continue
+    if not base.is_dir():
+        return roots
+    try:
+        for sub in sorted(base.iterdir()):
+            if sub.is_dir() and not sub.name.startswith("."):
+                if longpath.long_path(sub).resolve() != excl:
+                    roots.append(sub)
+    except OSError:
+        pass
     return roots
 
 
@@ -881,7 +872,7 @@ def dedupe_engine_files(component: ec.EngineComponent, components_root: Path) ->
     by_hash: dict[tuple[int, str], list[tuple[str, Path]]] = {}
     for other_dir in _existing_engine_roots(components_root, component.root):
         try:
-            other = ec.read_manifest_any(other_dir)
+            other = ec.read_manifest(other_dir)
             other_lp = longpath.long_path(other.root)
             for rel, digest, size in other.files:
                 if size <= 0:
@@ -943,8 +934,7 @@ def dedupe_engine_files(component: ec.EngineComponent, components_root: Path) ->
 
 
 def stage_engine(ctx: Context, feed: feedmod.Feed, pkg: feedmod.EnginePackage, archive: Path, *, component_id: str = ec.COMPONENT_ID) -> tuple[Path, ec.EngineComponent]:
-    """Unpack and check a downloaded engine package in a staging component folder. Returns (staging root, component). `component_id`: the engine of a model shape
-    (strata_control/shape_engine.py) is read and checked as its own component, never as the Strata engine."""
+    """Unpack and check a downloaded engine package in a staging component folder. Returns (staging root, component)."""
     stage_root = new_stage(ctx.components)
     folder = stage_root / "engine" / folder_name(pkg)
     ctx.say("verify", f"Unpacking {pkg.label}", component="engine")
@@ -961,7 +951,7 @@ def stage_engine(ctx: Context, feed: feedmod.Feed, pkg: feedmod.EnginePackage, a
         except ec.ComponentProblem as exc:
             raise UpdateError(f"the package manifest is invalid: {exc}", 5) from None
         mismatches = [name for name, a, b in (
-            ("version", component.version, pkg.version), ("platform", component.platform, pkg.platform), ("shape", component.shape, pkg.shape),
+            ("version", component.version, pkg.version), ("platform", component.platform, pkg.platform),
             ("backend", component.backend, pkg.backend), ("variant", component.variant, pkg.variant),
             ("build_id", component.build_id, pkg.build_id), ("archs", set(component.archs), set(pkg.archs)),
             ("min_driver", component.min_driver, pkg.min_driver), ("min_runtime", component.min_runtime, pkg.min_runtime))
@@ -989,75 +979,21 @@ def stage_engine(ctx: Context, feed: feedmod.Feed, pkg: feedmod.EnginePackage, a
         raise
 
 
-_SHAPE_ONLY_FLAGS = frozenset({"--engram", "--dspark", "--dfly-override", "--vram-experts-gb", "--ram-experts-gb", "--ssd-experts"})
 
 
-def _config_component_id(source) -> str:
-    """Which engine component (`strata-engine`, `strata-hy4`, `strata-inkling`, ...) a saved run config targets (#6589, #6623).
-
-    The `exe` names it only when it names a shape engine. Setup writes `component:strata-engine` into an Inkling-2-Mini config (the serve start finds the
-    engine by the config's `arch`), so a reference to the general engine is not proof: the arch and the arguments decide (#6589, 0.2.20: the Qwen engine was
-    test-started with `--native Inkling-2-Mini-SQ-20.strata --vram-experts-gb ...` and refused it)."""
-    cfg = source
-    if not isinstance(cfg, dict):
-        try:
-            cfg = json.loads(Path(source).read_text(encoding="utf-8-sig"))
-        except (OSError, ValueError, TypeError):
-            return ec.COMPONENT_ID
-    if not isinstance(cfg, dict):
-        return ec.COMPONENT_ID
-    exe = str(cfg.get("exe") or "").strip()
-    if ec.is_reference(exe):
-        comp = exe[len(ec.REFERENCE_PREFIX):].strip()
-        if comp and comp != ec.COMPONENT_ID:
-            return comp
-    exe_base = exe.replace("\\", "/").rsplit("/", 1)[-1].lower()
-    if exe_base.startswith("strata-hy4"):
-        return "strata-hy4"
-    if exe_base.startswith("strata-inkling"):
-        return "strata-inkling"
-    arch = str(cfg.get("arch") or "").strip().lower()
-    if arch in ("hy4flash", "hy4"):
-        return "strata-hy4"
-    if arch in ("inkling2", "inkling2_loop"):
-        return "strata-inkling"
-    args = cfg.get("args")
-    if isinstance(args, list):
-        arg_list = [str(a) for a in args]
-        arg_set = set(arg_list)
-        if "--dspark" in arg_set:
-            return "strata-inkling"
-        if "--engram" in arg_set:
-            return "strata-hy4"
-        native = next((arg_list[i + 1] for i, a in enumerate(arg_list) if a in ("--native", "--model") and i + 1 < len(arg_list)), "")
-        low = native.lower()
-        if low.endswith(".strata"):
-            return "strata-inkling" if "inkling" in low else "strata-hy4"
-        if arg_set & _SHAPE_ONLY_FLAGS:                  # --vram-experts-gb and the like belong to a shape engine, never to `strata`
-            return "strata-inkling" if "inkling" in low else "strata-hy4"
-    return ec.COMPONENT_ID
 
 
-def _is_shape_engine_config(source) -> bool:
-    """True when a saved run config targets a shape engine (Hy4-Flash, Inkling-2-Mini, or another `component:strata-<shape>`):
-    updating the general `strata-engine` must never pass Hy4 (`--engram`) or Inkling (`--dspark`) flags to `strata` (#6589, #6623)."""
-    return _config_component_id(source) != ec.COMPONENT_ID
-
-
-def discover_run_config(environ=None, *, component_id: str = ec.COMPONENT_ID) -> Path | None:
+def discover_run_config(environ=None) -> Path | None:
     """A saved model's run config for the test start: the one a saved profile uses if its files are all present, otherwise any
-    installed model whose files are present and match `component_id`. DeepSeek models and configs belonging to another engine
-    component (e.g. Hy4-Flash `--engram` or Inkling `--dspark` when testing `strata-engine`) are left out (#6589, #6623).
+    installed model whose files are present. DeepSeek models are left out.
     None when no matching model can be used (falls back to binary smoke)."""
     from strata_control import models, profiles, retired
     try:
         listed = models.list_installed()
     except Exception:                                   # noqa: BLE001 - discovery is best effort
         return None
-    want = component_id or ec.COMPONENT_ID
     ready = [m for m in listed.get("models", []) if m.get("component_status") == "present" and m.get("source_config")
-             and not retired.config_file_reason(m["source_config"])
-             and _config_component_id(m["source_config"]) == want]
+             and not retired.config_file_reason(m["source_config"])]
     if not ready:
         return None
     try:
@@ -1430,7 +1366,7 @@ def _flag_number(args: list[str], flag: str) -> float | None:
 
 def test_ram_need_gb(cfg: dict) -> float | None:
     """The RAM the update's test start (light_test_args) needs for this run config, in GB, from the engine's own plan of where the experts go
-    (docs/DETAILS.md "Low-RAM modes"), plus TEST_HEADROOM_GB:
+    two low-RAM modes, plus TEST_HEADROOM_GB:
     - the normal mode copies every expert into RAM: the model's expert arena (setup's MODELS[size]["arena_gb"]);
     - --resident-budget-gib N: N GiB of experts in RAM;
     - --mmap-experts / --resident-experts: the experts are mapped, or copied only when they fit beside the headroom the engine keeps itself: nothing
@@ -1492,10 +1428,7 @@ def default_test_start(stage_root: Path, component: ec.EngineComponent, ctx: Con
     the one-token generation probe, and stop it. Everything runs in an isolated runtime, profile and component folder, so a
     user's own instances, profiles and engines are not involved. With no matching model installed the engine is only run with --version."""
     target_comp = getattr(component, "id", None) or ec.COMPONENT_ID
-    source = Path(ctx.run_config) if ctx.run_config else discover_run_config(ctx.environ, component_id=target_comp)
-    if source is not None and _config_component_id(source) != target_comp:
-        # #6589 / #6623: never test an engine against another engine component's run config (e.g. Hy4 `--engram` on `strata`)
-        source = discover_run_config(ctx.environ, component_id=target_comp)
+    source = Path(ctx.run_config) if ctx.run_config else discover_run_config(ctx.environ)
     if source is None:
         if not ctx.allow_no_model_smoke:
             raise TestStartFailed(component.version, "no installed model to test with")
@@ -1512,10 +1445,6 @@ def default_test_start(stage_root: Path, component: ec.EngineComponent, ctx: Con
         # found no current Control and the test start failed with a ProfileError about the old file
         from strata_control import cfg_paths
         cfg, _moved, _lost = cfg_paths.resolve_config(cfg)
-        if _config_component_id(cfg) != target_comp:
-            if not ctx.allow_no_model_smoke:
-                raise TestStartFailed(component.version, "no installed model matching this engine component")
-            return binary_smoke(component, ctx=ctx)
         cfg["exe"] = ec.REFERENCE_PREFIX + target_comp
         cfg["backend"] = component.backend
         cfg.pop("lib_dirs", None)
@@ -2070,12 +1999,19 @@ def active_control(root: Path) -> dict | None:
 def source_tree_version(root: Path | None = None) -> str | None:
     """The version of a source checkout (it has no VERSION file): the project version in its CMakeLists.txt, the same rule `strata --version` uses.
     Used only to PRINT what a checkout runs (`update --check` said `Control  ?: available`); the decision to stage a Control copy does not use it."""
+    explicit = root is not None
     root = root or Path(__file__).resolve().parents[1]
     try:
         found = re.search(r"^\s*project\([^)]*?VERSION\s+([0-9]+(?:\.[0-9]+)+)", (root / "CMakeLists.txt" if (root / "CMakeLists.txt").is_file() else root.parent / "engine" / "CMakeLists.txt").read_text(encoding="utf-8", errors="replace"), re.MULTILINE)
     except OSError:
+        found = None
+    if found:
+        return found.group(1)
+    if explicit:
         return None
-    return found.group(1) if found else None
+    # this checkout carries no engine CMakeLists: `strata --version` answers the product version
+    from strata_cli import PRODUCT_VERSION
+    return PRODUCT_VERSION
 
 
 def decide_control(feed: feedmod.Feed, ctx: Context, state: State) -> dict:
@@ -2345,14 +2281,6 @@ def _model_check(ctx: Context, feed: feedmod.Feed, state: State, *, engine: bool
     gate.consent(serving, "It would update the " + " and the ".join(changes) + ".")
 
 
-def _shape_steps(ctx: Context, feed: feedmod.Feed, engine: bool) -> list:
-    """One step for each model-shape engine installed here (strata_control/shape_engine.py): the explicit update brings it up to the feed's, beside the older one; the Strata engine is
-    not touched. A PC that never installed one has no such step."""
-    if not engine:
-        return []
-    from strata_control import shape_engine
-    return [(shape_engine.component_id(shape), (lambda shape=shape: shape_engine.update_one(ctx, feed, shape, install_missing=False)))
-            for shape in shape_engine.installed_shapes(ctx.components)]
 
 
 def run_update(ctx: Context, *, engine: bool = True, control: bool = True, app: bool = False) -> dict:
@@ -2367,7 +2295,6 @@ def run_update(ctx: Context, *, engine: bool = True, control: bool = True, app: 
         state.save()
         _model_check(ctx, feed, state, engine=engine, control=control)
         steps = ([("engine", lambda: update_engine(ctx, feed, state))] if engine else []) + \
-                _shape_steps(ctx, feed, engine) + \
                 ([("control", lambda: update_control(ctx, feed, state))] if control else []) + \
                 ([("app", lambda: update_app(ctx, feed))] if app else [])
         for name, step in steps:

@@ -7,7 +7,7 @@ import { createConnectorInstaller } from './cloudflared-install.mjs';
 import { findRunningConnector } from './cloudflared-find.mjs';
 import { openArtifact, sweepIncomingEngines, sweepPreviews } from './artifacts.mjs';
 import { saveSnapshot } from './snapshot.mjs';
-import { resolvePython, shellPrefix } from './python-resolver.mjs';
+import { resolvePython } from './python-resolver.mjs';
 import { chooseFolder, chooserUnavailable, typedFolder } from './folder-dialog.mjs';
 import { createLocalShare } from './local-share.mjs';
 import { workspaceBases } from './model-directory-default.mjs';
@@ -44,8 +44,6 @@ import { homedir } from 'node:os';
 import { statfsSync, cpSync, createReadStream, createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { pipeline } from 'node:stream/promises';
 import { spawn } from 'node:child_process';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
 import { basename, dirname, extname, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -67,7 +65,7 @@ import { keepStreamAlive } from './stream-beat.mjs';
 import { EventHub, InvalidJsonError, badRequest, error, json, readBody, readRaw, requestUrl, sameSecret, uid } from './util.mjs';
 import { createUploads } from './chat-uploads.mjs';
 import { createNativeDrops } from './native-drop.mjs';
-import { createVisionProbe, effectiveVision, readsPicturesByDefault } from './vision-probe.mjs';
+import { createVisionProbe, readsPicturesByDefault } from './vision-probe.mjs';
 import { RequestQueue } from './request-queue.mjs';
 import { selectSkills, withSkills, historyWithSkills } from './skill-selection.mjs';
 import { createModelProviders } from './model-providers.mjs';
@@ -90,7 +88,7 @@ import { createShellNotifier, DEFAULT_PORT, parsePortNotice, readShellPrefs, wri
 import { findControl, createControl, componentsDirectory } from './control-runtime.mjs';
 import { listEngines, changeEngine } from './engine-library.mjs';
 import { forbidden as acquisitionForbidden } from './acquisition.mjs';
-import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { nativeGateway } from './native-gateway.mjs';
 import { nativeModelEntries } from './native-models.mjs';
 import { proxyCompletion } from './inference.mjs';
@@ -567,8 +565,6 @@ function noteSkillUse(selected) {
   if (hit.size) hub.send('skills', skillState);
 }
 
-const execFileAsync = promisify(execFile);
-
 /* ---------------------------------------------------------------- prompt ---
    What Strata puts in front of every conversation. Counted so the context
    breakdown can show where the window actually goes rather than reporting a
@@ -818,7 +814,7 @@ async function runTurn({ message, history = [], onFrame, signal, client, workspa
   if(native.hasLive()||nativeModelId){
     let instance;try{instance=native.resolveInstance(nativeModelId??native.state().defaultId);}catch(e){const message=plainNoModel(e.message);onFrame({type:'error',message});return {error:message};}const started=Date.now(),cancel=new AbortController();
     const entry=serving.open({client:client??'Strata chat',endpoint:'/chat/completions',model:instance.apiModelId,instanceId:instance.id,gpuIds:instance.gpus.map(String),cancel:()=>cancel.abort()});
-    try{serving.mark(entry.id,{state:'generating'});const applied=selectSkills(skillState,message,workspaceId);const hy4Local=instance.arch==='hy4flash'||/^hy4-flash/i.test(String(instance.model??instance.apiModelId??''));const inklingLocal=instance.arch==='inkling2_loop'||/^inkling-2-mini/i.test(String(instance.model??instance.apiModelId??''));const thinkKey=String(thinking).toLowerCase();const effortWord=hy4Local?(thinkKey==='xhigh'?'max':({off:'none',minimal:'high',low:'high',medium:'high',high:'high',max:'max'}[String(thinking).toLowerCase()]??'high')):inklingLocal?({off:'none',xhigh:'max',minimal:'minimal'}[thinkKey]??thinkKey):({off:'none',max:'high'}[String(thinking).toLowerCase()]??(thinkKey==='xhigh'?'high':thinkKey));const result=await proxyCompletion({baseUrl:`http://127.0.0.1:${instance.port}/v1`,modelId:instance.apiModelId,authorization:instance.key,message:withSkills(skillState,message,workspaceId),history:historyWithSkills(skillState,history,workspaceId),images,extra:{strata_mcp:useTools===true,...(thinkingBudget>0&&String(thinking).toLowerCase()!=='off'?{reasoning_budget_tokens:thinkingBudget}:{}),reasoning_effort:effortWord},systemPrompt:[SYSTEM_PROMPT,userRules.promptBlock()].filter(Boolean).join('\n\n'),signal:signal?AbortSignal.any([signal,cancel.signal]):cancel.signal,onFrame:frame=>onFrame({...frame,requestId:entry.id,model:instance.label,contextMax:instance.metrics?.engine?.max_context??instance.context,skills:applied.map(s=>s.name)})});serving.mark(entry.id,{...result,usageSource:result.usageSource});serving.finish(entry.id,{tokensOut:result.tokensOut,durationMs:Date.now()-started});return result;}catch(e){serving.finish(entry.id,{durationMs:Date.now()-started,error:e.message});onFrame({type:'error',message:e.message,requestId:entry.id});return {error:e.message};}
+    try{serving.mark(entry.id,{state:'generating'});const applied=selectSkills(skillState,message,workspaceId);const thinkKey=String(thinking).toLowerCase();const effortWord=({off:'none',max:'high'}[thinkKey]??(thinkKey==='xhigh'?'high':thinkKey));const result=await proxyCompletion({baseUrl:`http://127.0.0.1:${instance.port}/v1`,modelId:instance.apiModelId,authorization:instance.key,message:withSkills(skillState,message,workspaceId),history:historyWithSkills(skillState,history,workspaceId),images,extra:{strata_mcp:useTools===true,...(thinkingBudget>0&&String(thinking).toLowerCase()!=='off'?{reasoning_budget_tokens:thinkingBudget}:{}),reasoning_effort:effortWord},systemPrompt:[SYSTEM_PROMPT,userRules.promptBlock()].filter(Boolean).join('\n\n'),signal:signal?AbortSignal.any([signal,cancel.signal]):cancel.signal,onFrame:frame=>onFrame({...frame,requestId:entry.id,model:instance.label,contextMax:instance.metrics?.engine?.max_context??instance.context,skills:applied.map(s=>s.name)})});serving.mark(entry.id,{...result,usageSource:result.usageSource});serving.finish(entry.id,{tokensOut:result.tokensOut,durationMs:Date.now()-started});return result;}catch(e){serving.finish(entry.id,{durationMs:Date.now()-started,error:e.message});onFrame({type:'error',message:e.message,requestId:entry.id});return {error:e.message};}
   }
   runtimeState();
   let instance;
@@ -933,11 +929,6 @@ const REPO_ROOT = CONTROL ? CONTROL.dir : resolve(HERE, '..', '..', '..', 'termi
 // a packaged run uses the runtime the bundle carries rather than whatever `python3` resolves to.
 const PYTHON = resolvePython({ repo: REPO_ROOT, control: CONTROL });
 const TS_PYTHON = PYTHON.command;
-const REVISE_SCRIPT = resolve(REPO_ROOT, 'integrations', 'harness', 'revise_once.py');
-// A revision attempt is an agent turn, performed by the Harness through the pinned integration
-// script — which is a *Python* program, so it is invoked with the interpreter, not with Node.
-// This is a configured path, never a value an HTTP caller supplies: accepting one would hand a
-// remote caller command execution on the user's machine.
 // The default revision step is the app's own assistant (server/timeskip-revise.mjs, run by Node), not the Harness's Python bridge, which
 // needs a Harness build next to the checkout that the installed app does not have.
 const REVISE_NODE_SCRIPT = resolve(HERE, 'timeskip-revise.mjs');
@@ -1688,15 +1679,11 @@ async function api(req, res, path, method, url) {
     const engine = control ? await control.engine().catch(e => ({ usable: false, notice: e.message })) : null;
     // the first start copies the engine that came with the app (about a minute): say so instead of "no engine"
     if (engine && !engine.usable && !bundledEngineSettled) engine.notice = 'The engine that came with the app is being set up. This takes a minute the first time.';
-    const shapeEngines = Array.isArray(engine?.shapes)
-      ? engine.shapes.map(s => ({ shape: s.shape, component: s.component, usable: s.usable === true, version: s.engine?.version ?? null, backend: s.engine?.backend ?? null }))
-      : [];
-    const anyUsableEngine = Boolean(engine?.usable) || shapeEngines.some(s => s.usable);
+    const anyUsableEngine = Boolean(engine?.usable);
     return json(res, 200, {
       packaged: process.env.STRATA_PACKAGED === '1',
       control: control ? { dir: control.control.dir, python: control.control.python, version: control.version, bundle: control.control.bundle } : null,   // control.control: the Control in use now (a first-run update can switch it)
       engine,
-      shapeEngines,
       anyUsableEngine,
       engineSetup: !bundledEngineSettled,
       componentsDir: componentsDirectory(),
@@ -2711,14 +2698,8 @@ async function api(req, res, path, method, url) {
         } else if (native.hasLive() || body.nativeModelId) {
           try {
             const instance = native.resolveInstance(body.nativeModelId ?? native.state().defaultId);
-            const hy4Local = instance.arch === 'hy4flash' || /^hy4-flash/i.test(String(instance.model ?? instance.apiModelId ?? ''));
-            const inklingLocal = instance.arch === 'inkling2_loop' || /^inkling-2-mini/i.test(String(instance.model ?? instance.apiModelId ?? ''));
             const thinkKey = String(body.thinking ?? 'high').toLowerCase();
-            const effortWord = hy4Local
-              ? (thinkKey === 'xhigh' ? 'max' : ({ off: 'none', minimal: 'high', low: 'high', medium: 'high', high: 'high', max: 'max' }[thinkKey] ?? 'high'))
-              : inklingLocal
-                ? ({ off: 'none', xhigh: 'max', minimal: 'minimal' }[thinkKey] ?? thinkKey)
-                : ({ off: 'none', max: 'high' }[thinkKey] ?? (thinkKey === 'xhigh' ? 'high' : thinkKey));
+            const effortWord = ({ off: 'none', max: 'high' }[thinkKey] ?? (thinkKey === 'xhigh' ? 'high' : thinkKey));
             const tBudget = Number.isInteger(body.thinkingBudget) && body.thinkingBudget > 0 ? Math.min(body.thinkingBudget, 262144) : 0;
             endpoint = {
               baseUrl: `http://127.0.0.1:${instance.port}/v1`,

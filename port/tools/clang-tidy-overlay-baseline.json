@@ -1,0 +1,174 @@
+{
+  "files": {
+    "common\\speculative.cpp": {
+      "bugprone-throwing-static-initialization": 1,
+      "bugprone-unchecked-string-to-number-conversion": 3,
+      "clang-analyzer-core.NullPointerArithm": 1,
+      "performance-faster-string-find": 1
+    },
+    "ggml\\src\\ggml-backend-meta.cpp": {
+      "bugprone-branch-clone": 1,
+      "bugprone-unchecked-string-to-number-conversion": 1,
+      "bugprone-use-after-move": 2,
+      "clang-analyzer-core.NullDereference": 1,
+      "clang-analyzer-cplusplus.Move": 2,
+      "performance-faster-string-find": 8
+    },
+    "ggml\\src\\ggml-cpu\\ggml-cpu.c": {
+      "bugprone-branch-clone": 5,
+      "bugprone-reserved-identifier": 2,
+      "bugprone-switch-missing-default-case": 1,
+      "bugprone-unchecked-string-to-number-conversion": 1,
+      "bugprone-unhandled-code-paths": 1,
+      "clang-analyzer-core.DivideZero": 1,
+      "clang-analyzer-deadcode.DeadStores": 2,
+      "clang-analyzer-optin.performance.Padding": 1,
+      "clang-analyzer-unix.cstring.UninitializedRead": 2,
+      "performance-no-int-to-ptr": 1
+    },
+    "ggml\\src\\ggml-cpu\\ggml-cpu.cpp": {
+      "bugprone-unchecked-string-to-number-conversion": 1
+    },
+    "ggml\\src\\ggml-cpu\\ops.cpp": {
+      "bugprone-branch-clone": 1,
+      "bugprone-integer-division": 1,
+      "bugprone-sizeof-expression": 8,
+      "clang-analyzer-core.DivideZero": 11,
+      "clang-analyzer-core.NullDereference": 2,
+      "clang-analyzer-core.UndefinedBinaryOperatorResult": 3,
+      "clang-analyzer-deadcode.DeadStores": 4,
+      "misc-redundant-expression": 1,
+      "performance-enum-size": 1,
+      "readability-misleading-indentation": 16,
+      "readability-use-std-min-max": 2
+    },
+    "ggml\\src\\ggml-cpu\\quants.c": {
+      "bugprone-signed-char-misuse": 3
+    },
+    "ggml\\src\\ggml-quants.c": {
+      "bugprone-incorrect-roundings": 2,
+      "bugprone-integer-division": 3,
+      "bugprone-signed-char-misuse": 1,
+      "bugprone-sizeof-expression": 4,
+      "clang-analyzer-deadcode.DeadStores": 8,
+      "misc-confusable-identifiers": 3
+    },
+    "ggml\\src\\ggml-vulkan\\ggml-vulkan-buffers.cpp": {
+      "bugprone-empty-catch": 1,
+      "performance-avoid-endl": 4,
+      "performance-unnecessary-value-param": 2
+    },
+    "ggml\\src\\ggml-vulkan\\ggml-vulkan-debug.cpp": {
+      "performance-avoid-endl": 3,
+      "performance-unnecessary-value-param": 2
+    },
+    "ggml\\src\\ggml-vulkan\\ggml-vulkan.cpp": {
+      "bugprone-integer-division": 1,
+      "bugprone-invalid-enum-default-initialization": 1,
+      "bugprone-sizeof-expression": 1,
+      "bugprone-switch-missing-default-case": 1,
+      "bugprone-throwing-static-initialization": 5,
+      "bugprone-unchecked-string-to-number-conversion": 7,
+      "bugprone-unused-local-non-trivial-variable": 1,
+      "clang-analyzer-core.CallAndMessage": 1,
+      "clang-analyzer-core.DivideZero": 1,
+      "clang-analyzer-core.NonNullParamChecker": 1,
+      "clang-analyzer-deadcode.DeadStores": 5,
+      "clang-analyzer-security.ArrayBound": 3,
+      "misc-confusable-identifiers": 1,
+      "misc-unused-parameters": 2,
+      "performance-avoid-endl": 8,
+      "performance-faster-string-find": 3,
+      "performance-inefficient-vector-operation": 1,
+      "performance-move-const-arg": 23,
+      "performance-unnecessary-value-param": 2,
+      "performance-use-std-move": 3,
+      "readability-misleading-indentation": 2
+    },
+    "ggml\\src\\ggml.c": {
+      "bugprone-branch-clone": 2,
+      "bugprone-reserved-identifier": 2,
+      "clang-analyzer-core.NullDereference": 9,
+      "clang-analyzer-security.ArrayBound": 1,
+      "performance-no-int-to-ptr": 1
+    },
+    "ggml\\src\\gguf.cpp": {
+      "bugprone-redundant-branch-condition": 1,
+      "bugprone-throwing-static-initialization": 2,
+      "clang-analyzer-core.DivideZero": 4,
+      "performance-no-int-to-ptr": 1
+    },
+    "src\\llama-arch.cpp": {
+      "bugprone-throwing-static-initialization": 4,
+      "performance-faster-string-find": 2
+    },
+    "src\\llama-context.cpp": {
+      "bugprone-lambda-function-name": 1,
+      "bugprone-nondeterministic-pointer-iteration-order": 1,
+      "bugprone-unchecked-string-to-number-conversion": 2,
+      "bugprone-use-after-move": 1,
+      "clang-analyzer-core.StackAddressEscape": 1,
+      "clang-analyzer-deadcode.DeadStores": 2
+    },
+    "src\\llama-graph.cpp": {
+      "bugprone-unchecked-string-to-number-conversion": 3,
+      "clang-analyzer-core.NonNullParamChecker": 1,
+      "clang-analyzer-core.NullDereference": 1,
+      "clang-analyzer-deadcode.DeadStores": 1
+    },
+    "src\\llama-kv-cache-dsv4.cpp": {
+      "bugprone-lambda-function-name": 1,
+      "bugprone-unchecked-string-to-number-conversion": 1
+    },
+    "src\\llama-kv-cache.cpp": {
+      "bugprone-unchecked-string-to-number-conversion": 2,
+      "clang-analyzer-core.DivideZero": 1,
+      "misc-confusable-identifiers": 1,
+      "readability-use-std-min-max": 4
+    },
+    "src\\llama-memory.cpp": {
+      "misc-misplaced-const": 2
+    },
+    "src\\llama-mmap.cpp": {
+      "bugprone-casting-through-void": 2,
+      "performance-no-int-to-ptr": 5
+    },
+    "src\\llama-model-loader.cpp": {
+      "bugprone-lambda-function-name": 1,
+      "bugprone-unchecked-string-to-number-conversion": 4,
+      "performance-no-int-to-ptr": 3
+    },
+    "src\\llama-model.cpp": {
+      "bugprone-branch-clone": 1,
+      "bugprone-integer-division": 1,
+      "bugprone-throwing-static-initialization": 4,
+      "bugprone-unchecked-string-to-number-conversion": 1
+    },
+    "src\\llama-quant.cpp": {
+      "bugprone-branch-clone": 3,
+      "bugprone-unchecked-string-to-number-conversion": 2,
+      "performance-enum-size": 2
+    },
+    "tests\\test-backend-ops.cpp": {
+      "bugprone-integer-division": 1,
+      "bugprone-unchecked-string-to-number-conversion": 1,
+      "clang-analyzer-core.CallAndMessage": 1,
+      "clang-analyzer-core.DivideZero": 1,
+      "clang-analyzer-core.NullDereference": 2,
+      "clang-analyzer-security.ArrayBound": 1,
+      "performance-enum-size": 7,
+      "performance-faster-string-find": 3,
+      "performance-move-const-arg": 1,
+      "performance-unnecessary-copy-initialization": 4,
+      "performance-unnecessary-value-param": 1
+    },
+    "tools\\quantize\\quantize.cpp": {
+      "bugprone-empty-catch": 1,
+      "bugprone-throwing-static-initialization": 1,
+      "bugprone-unchecked-string-to-number-conversion": 1,
+      "bugprone-use-after-move": 1,
+      "clang-analyzer-security.insecureAPI.strcpy": 4,
+      "performance-move-const-arg": 4
+    }
+  }
+}

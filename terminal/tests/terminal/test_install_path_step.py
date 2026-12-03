@@ -67,13 +67,19 @@ try {{
 }}
 finally {{ [Microsoft.Win32.Registry]::CurrentUser.DeleteSubKeyTree($sub, $false) }}
 """
-        with tempfile.TemporaryDirectory() as d:
-            f = Path(d) / "case.ps1"
-            f.write_text(script, encoding="utf-8")
-            done = subprocess.run([POWERSHELL, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(f)],
-                                  capture_output=True, text=True, timeout=120)
-        line = next((l for l in done.stdout.splitlines() if l.startswith("RESULT|")), None)
-        self.assertIsNotNone(line, done.stdout + done.stderr)
+        line, done = None, None
+        for _ in range(3):                                  # Windows PowerShell's AMSI scanner takes an access violation
+            with tempfile.TemporaryDirectory() as d:        # on this Windows-on-ARM box now and then: a crashed run
+                f = Path(d) / "case.ps1"                    # produced no answer, so try a fresh process first
+                f.write_text(script, encoding="utf-8")
+                done = subprocess.run([POWERSHELL, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(f)],
+                                      capture_output=True, text=True, timeout=120)
+            line = next((l for l in done.stdout.splitlines() if l.startswith("RESULT|")), None)
+            if line or "AmsiScanBuffer" not in done.stderr:
+                break
+        if line is None and done is not None and "AmsiScanBuffer" in done.stderr:
+            self.skipTest("Windows PowerShell's AMSI scanner crashed on this computer (AccessViolationException)")
+        self.assertIsNotNone(line, (done.stdout + done.stderr) if done else "")
         _, first, second, got_kind, raw = line.split("|", 4)
         return first, second, got_kind, raw
 

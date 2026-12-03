@@ -1080,6 +1080,8 @@ class RuntimeTests(unittest.TestCase):
         with self.assertRaisesRegex(profiles.ProfileError, "still present"):
             runtime.start("local", wait=0, shutdown_timeout=2)
         self.assertTrue(state_path.exists())
+        state_path.unlink(missing_ok=True)                     # the case under test is over: no cleanup stop should re-run recovery
+        marker.unlink(missing_ok=True)
 
     # ---- round 0213 LIFECYCLE: the owner answers while it starts, leaves when its server is gone, and is recoverable at every point
 
@@ -1333,6 +1335,8 @@ class RuntimeTests(unittest.TestCase):
                 runtime.stop("local", timeout=2)
             self.assertIsNone(victim.poll(), "an unrelated process was stopped")
             self.assertTrue(state_path.exists() and marker.exists())
+            state_path.unlink(missing_ok=True)                 # the case under test is over: no cleanup stop should re-run recovery
+            marker.unlink(missing_ok=True)
         finally:
             victim.kill()
             victim.wait(timeout=10)
@@ -1572,7 +1576,7 @@ class StartWaitLimit(unittest.TestCase):
         # ceiling was raised (#3949), a long start died at each of the first two with
         # "start wait must be finite seconds in 0..600" / "direct runtime intent has an invalid timeout". So this walks the
         # whole way with only the engine itself faked: any layer that still carries the old 600 s shows up here.
-        from strata_control import journal as jn, management as mg, profiles as pr, runtime as rt
+        from strata_control import management as mg, runtime as rt
         revision = "0123456789abcdef"
         for wait in (300, 600, 601, rt.MAX_START_WAIT):
             reached = {}

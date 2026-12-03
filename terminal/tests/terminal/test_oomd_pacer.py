@@ -4,8 +4,6 @@ Measured on p1004 (Ubuntu 24.04, systemd 255): a program in a desktop-terminal-l
 pressure stays above 50 % for 20 s; excluding the engine with ManagedOOMPreference=omit only makes oomd end the terminal instead; a pacer that
 stops the program while the pressure is above 35 % and continues it below 15 % kept it alive.
 """
-import os
-import signal
 import subprocess
 import sys
 import threading

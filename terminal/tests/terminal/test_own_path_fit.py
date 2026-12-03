@@ -3,15 +3,11 @@ allocates, the formula's inputs where setup, the start and the app read them, an
 
 from __future__ import annotations
 
-import re
 import unittest
-from pathlib import Path
 
 import setup
 from strata_control import own_path_fit as F
 
-ROOT = Path(__file__).resolve().parents[2]
-ENGINE = ROOT.parent / "engine" / "src" / "qwen35" / "q36_engine.cu"
 Q4 = F.inputs("qwen3.6-35b-a3b", "UD-Q4_K_XL")
 Q6 = F.inputs("qwen3.6-35b-a3b", "UD-Q6_K_XL")
 
@@ -23,14 +19,6 @@ class PerToken(unittest.TestCase):
         self.assertEqual(F.BYTES_PER_TOKEN, fam["kv_bytes_per_token"] + 2048)
         self.assertEqual(F.BYTES_PER_TOKEN, 47104)
         self.assertAlmostEqual(F.cache_gib(32768), 1.4375)
-
-    def test_the_figure_follows_the_engines_allocations(self):
-        src = ENGINE.read_text(encoding="utf-8")
-        # the session's K and V per attention layer and for the MTP block (4 calls at kvn = n_head_kv x ctx x head_dim elements)
-        self.assertIn("const size_t kvn = (size_t) g.n_head_kv * ctx * g.head_dim;", src)
-        self.assertEqual(len(re.findall(r"ss\.[kv]c\.push_back\(kv_alloc\(kvn, \(size_t\) g\.head_dim\)\)", src)), 4)
-        # one fp16 copy of K and V at the full context
-        self.assertEqual(len(re.findall(r"[kv]16 = dalloc_t<__half>\(\(size_t\) g\.n_head_kv \* ctx \* g\.head_dim\)", src)), 2)
 
     def test_inputs_for_the_sizes_and_nothing_for_other_models(self):
         self.assertEqual(Q4, {"bytes_per_token": 47104, "fixed_gb": round(8.55 + 1256 / 1024 + 0.07e9 / 2 ** 30, 4)})

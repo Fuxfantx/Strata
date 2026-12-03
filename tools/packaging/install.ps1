@@ -102,8 +102,8 @@ if (-not $feed) {
 }
 if ([Environment]::OSVersion.Platform -ne 'Win32NT') { Die 'this is the Windows installer; on Linux or macOS use install.sh.' }
 $arch = $env:PROCESSOR_ARCHITEW6432; if (-not $arch) { $arch = $env:PROCESSOR_ARCHITECTURE }
-if ($arch -ne 'AMD64') { Die "this computer ($arch) is a Windows on ARM PC. Strata needs an NVIDIA or AMD graphics card and has no engine for ARM processors, so it could not run a model here. Run this installer on a Windows PC with an Intel or AMD processor (x64) and one of those cards." }
-$platform = 'windows-x86_64'
+if ($arch -notin @('AMD64', 'ARM64')) { Die "this computer is $arch. This release ships for Windows on ARM (Snapdragon PCs) and for x64 PCs with an NVIDIA or AMD card; run it on one of those." }
+$platform = if ($arch -eq 'ARM64') { 'windows-arm64' } else { 'windows-x86_64' }
 $gpu = ''
 # a discrete card is named before a built-in one (a Ryzen's "AMD Radeon(TM) Graphics" is listed first on many PCs); this line is only for the person to read
 try { $cards = @(Get-CimInstance Win32_VideoController | Where-Object { $_.Name -notmatch 'Basic|Remote' }); $gpu = ($cards | Sort-Object @{ Expression = { if ($_.Name -match 'NVIDIA|GeForce|RTX|GTX|Quadro|Radeon (RX|PRO|AI)|Arc|Instinct') { 0 } elseif ($_.Name -match '8060S|8050S|8040S|890M|880M|780M') { 1 } else { 2 } } } | Select-Object -First 1 -ExpandProperty Name) } catch { }

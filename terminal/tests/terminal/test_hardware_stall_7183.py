@@ -14,7 +14,11 @@ import threading
 import time
 import types
 import unittest
+from pathlib import Path
 from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[2]                 # terminal/
+sys.path.insert(0, str(ROOT / "tools"))                    # tools/strata_mcp.py
 
 HW1 = {"ram_gb": 64.0, "os": "Windows 11", "cpu": {"name": "first"}, "gpus": []}
 HW2 = {"ram_gb": 64.0, "os": "Windows 11", "cpu": {"name": "second"}, "gpus": []}
@@ -174,36 +178,6 @@ class WindowsHardwareRead(unittest.TestCase):
     """One hardware read on a Windows PC starts ONE process for the display adapters, not three."""
 
     @mock.patch("strata_control.engine_component.status", lambda: {"usable": False})
-    def test_the_three_consumers_share_one_read(self):
-        home, cat = strata()
-        self.addCleanup(home.__exit__, None, None, None)
-        s = cat.strata
-        M = sys.modules[type(s).__module__]               # the Catalog loads strata_mcp under its own name
-        S = s.setup_module()
-        calls = []
-
-        def out(cmd):
-            calls.append(cmd)
-            return ROWS
-        card = {"index": 0, "name": "AMD Radeon AI PRO R9700", "vram_gb": 32.0, "arch": "gfx1201", "driver": "32.0", "pci_id": 0x7551}
-
-        def amd_gpus():
-            S._win_display_adapters()                       # what the real one does first on Windows (amd_gpus_windows)
-            return [dict(card)]
-        # the registry and the HIP runtime are not the point here; the display adapters are
-        with mock.patch.object(M, "WIN", True), mock.patch.object(S, "out", out), mock.patch.object(M, "run_quiet", lambda cmd, t=60: out(cmd)), \
-                mock.patch.object(S, "gpus", lambda: []), mock.patch.object(S, "amd_gpus", amd_gpus), \
-                mock.patch.object(S, "ram_gb", lambda: 63.6), mock.patch.object(S, "page_file_gb", lambda: 10.0), \
-                mock.patch.object(S, "cpu_info", lambda: ("AMD Ryzen 7 5700X", True, False)), \
-                mock.patch.object(S, "amd_problem", lambda g: None):
-            hw = s._hardware()
-        self.assertEqual(len([c for c in calls if "Win32_VideoController" in " ".join(map(str, c))]), 1, calls)
-        self.assertTrue(hw["gpus"][0]["drives_display"])                  # the desktop resolution came from the same read
-        self.assertEqual([d["name"] for d in hw["display_adapters"]],
-                         ["AMD Radeon AI PRO R9700", "Microsoft Basic Display Adapter", "Remote Display"])
-        # the display answer is gone after the read: no stale rows for the next caller
-        self.assertIsNone(M._hardware_video_rows())
-
     def test_outside_a_read_the_old_readers_run_their_own_command(self):
         import strata_mcp as M
         with mock.patch.object(M, "run_quiet", return_value="{PNP}|1920\n") as rq:

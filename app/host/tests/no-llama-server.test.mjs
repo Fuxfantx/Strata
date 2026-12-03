@@ -42,7 +42,7 @@ async function scenario(t, where) {
   for (const d of ['bin', 'src', 'ws', 'components']) mkdirSync(join(home, d), { recursive: true });
   const fake = fakeServer(bin, marker);
   const gguf = join(home, 'src', 'Small-Q4_K_M.gguf');
-  ggufFixture(gguf, { arch: 'qwen3', name: 'no-llama fixture' });
+  ggufFixture(gguf, { arch: 'qwen4exp', name: 'no-llama fixture' });
   const port = await freePort();
   const env = { ...process.env, STRATA_PACKAGED: '1', STRATA_REAL_ENGINE: '1', NODE_ENV: 'production', STRATA_HOME: join(home, 'strata'),
     STRATA_MODELS_DIR: join(home, 'strata', 'models'), STRATA_WORKSPACE: join(home, 'ws'), STRATA_COMPONENTS_DIR: join(home, 'components'),

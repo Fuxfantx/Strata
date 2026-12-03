@@ -1,0 +1,96 @@
+#version 450
+
+#extension GL_KHR_memory_scope_semantics : enable
+
+// DSA sparse prefill: the union of the cell picks of one token block.
+//
+// One workgroup does the whole thing, because the three steps are separated by barriers that no other invocation may
+// pass: every pick flags its cell, the requested prefix count turns the flags into ranks, and a second walk writes the
+// cell at its rank.  The rank is what rebuilds the mask over the gathered rows without a second sort.
+//
+// The union is ascending, so a union that holds every cell is the identity: the gathered keys are the cached keys in
+// the cached order.
+//
+// d = [0, n_union) the picked cells, [n_union, n_union + n_kv) the rank of each cell, -1 when nothing picked it.
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+#if defined(PARAM_BLOCK_ENABLED)
+#define PARAM_BLOCK_BINDING 12
+layout (binding = PARAM_BLOCK_BINDING, std430) readonly buffer parameter
+#else
+layout (push_constant) uniform parameter
+#endif
+{
+    uint n_top;     // picks per query
+    uint n_tokens;  // queries in the block
+    uint n_kv;      // cells the mask addresses
+    uint n_union;   // rows of the gathered key set
+    uint k_offset;  // top_k, in elements
+    uint d_offset;  // dst, in elements
+} p;
+
+layout(binding = 0, std430) readonly buffer K { int data_k[]; };
+layout(binding = 1, std430) coherent buffer D { int data_d[]; };
+
+shared uint seg[256];
+
+void main() {
+    const uint tid = gl_LocalInvocationIndex;
+    const uint rank_base = p.d_offset + p.n_union;
+
+    // the rows past the union read cell 0, which is in range for every block with one cell
+    for (uint i = tid; i < p.n_union; i += 256u) {
+        data_d[p.d_offset + i] = 0;
+    }
+    for (uint i = tid; i < p.n_kv; i += 256u) {
+        data_d[rank_base + i] = 0;
+    }
+    controlBarrier(gl_ScopeWorkgroup, gl_ScopeWorkgroup, gl_StorageSemanticsBuffer, gl_SemanticsAcquireRelease);
+
+    // a cell several queries picked is written with the same value every time
+    const uint n_pick = p.n_top * p.n_tokens;
+    for (uint i = tid; i < n_pick; i += 256u) {
+        const int c = data_k[p.k_offset + i];
+        if (c >= 0 && uint(c) < p.n_kv) {
+            data_d[rank_base + uint(c)] = 1;
+        }
+    }
+    controlBarrier(gl_ScopeWorkgroup, gl_ScopeWorkgroup, gl_StorageSemanticsBuffer, gl_SemanticsAcquireRelease);
+
+    // one contiguous run of cells per invocation, numbered by an exclusive scan over the runs
+    const uint chunk = (p.n_kv + 255u) / 256u;
+    const uint lo = tid * chunk;
+    const uint hi = min(lo + chunk, p.n_kv);
+
+    uint cnt = 0;
+    for (uint c = lo; c < hi; ++c) {
+        cnt += data_d[rank_base + c] != 0 ? 1u : 0u;
+    }
+    seg[tid] = cnt;
+    barrier();
+
+    for (uint s = 1u; s < 256u; s <<= 1u) {
+        const uint v = tid >= s ? seg[tid - s] : 0u;
+        barrier();
+        seg[tid] += v;
+        barrier();
+    }
+
+    uint pos = seg[tid] - cnt;
+    for (uint c = lo; c < hi; ++c) {
+        const uint r = rank_base + c;
+        if (data_d[r] == 0) {
+            data_d[r] = -1;
+            continue;
+        }
+        // a union larger than the capacity is truncated, and the cell is then absent rather than out of range
+        if (pos < p.n_union) {
+            data_d[p.d_offset + pos] = int(c);
+            data_d[r] = int(pos);
+        } else {
+            data_d[r] = -1;
+        }
+        ++pos;
+    }
+}

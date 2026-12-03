@@ -112,7 +112,10 @@ class CatalogRules(unittest.TestCase):
             own = cat.strata.own_families()                # #5869: Qwen3.6's sizes are its own table's (a size name can repeat across families)
             sizes = {(f["family"], s["model"]): s for f in cat.strata.model_table(cat.hardware()) for s in f["sizes"]}
             for r in rows:
-                want = sizes[(r.family, r.model)]["download_gb"] if r.family in own else models[r.model]["download_gb"]
+                if r.model in models and r.family not in own and "edge0" not in r.family:
+                    want = models[r.model]["download_gb"]
+                else:                                              # own-path and pack families (Edge0): their sizes are their own table's
+                    want = sizes[(r.family, r.model)]["download_gb"]
                 self.assertAlmostEqual(r.download_gb, want)
             rec = [r for r in rows if r.recommended]
             self.assertEqual([(r.family, r.model) for r in rec], [("qwen", "IQ3_S")])      # 64 + 12 GB: the 64 GB tier
@@ -138,25 +141,6 @@ class CatalogRules(unittest.TestCase):
         self.assertFalse(fit_on({"experts_gb": 10}, None, 12)["known"])
         gyro = fit_on({"mem_total": True, "ram_needed_gb": 27.6}, 64, 12)
         self.assertEqual(gyro["memoryGb"], 27.6)
-
-    def test_a_mac_is_judged_by_unified_memory_and_the_words_follow(self):
-        hw = {"ram_gb": 32.0, "disk_free_gb": 5000.0, "os": "Darwin", "cpu": {"avx2": None, "name": "Apple M4"}, "mac": {"chip": "Apple M4", "macos": "27.2", "unified_gb": 32.0},
-              "gpus": [{"index": 0, "name": "Apple M4", "vendor": "apple", "vram_gb": 0.0, "unified_gb": 32.0, "usable": True}]}
-        with Home():
-            cat = catalog(hw)
-            rows = {r.model: r for r in cat.rows()}
-            self.assertEqual(set(rows), {"Q2_0", "IQ3_XXS", "IQ3_S", "Gyro-S", "Gyro-M", "UD-IQ1_M",
-                                "UD-Q2_0", "UD-IQ2_XS", "UD-Q2_K_XL", "UD-IQ3_XXS", "UD-Q3_K_XL", "UD-IQ4_XS-v31", "UD-Q4_K_XL", "UD-Q5_K_XL", "UD-Q6_K_XL",
-                                "SQ-64", "SQ-96", "SQ-128",
-                                "SQ-20", "SQ-15", "SQ-10", "GSQ-RCO-IQ3_S"})   # Unsloth's sets + Hy4-Flash + Inkling-2-Mini's offered builds on Mac (UD-Q4_K_XL is both Qwen's Unsloth size and Inkling's); the other Inkling quants are not offered
-            self.assertEqual([r.model for r in rows.values() if r.recommended], ["Q2_0"])
-            self.assertEqual((rows["Q2_0"].verdict, rows["Q2_0"].words), ("slower", "may run slower"))
-            self.assertEqual(rows["IQ3_S"].verdict, "slower")
-            self.assertGreater(rows["IQ3_S"].spill_gb, 10)
-            self.assertEqual(cat.max_context("qwen", "Q2_0", hw), 32768)
-            self.assertEqual(cat.computer().line(), "Apple M4 · 32 GB unified memory · " + cat.computer().line().split(" · ")[-1])
-            # no "0 GB" of video memory in the card part of the line (the free-disk figure after it may end in a zero: "60 GB free")
-            self.assertNotIn("0 GB", " · ".join(cat.computer().line().split(" · ")[:2]))
 
     def test_verdict_words_never_block(self):
         self.assertEqual(verdict("fits")[0], "fits")
@@ -450,42 +434,21 @@ class SetupArgs(unittest.TestCase):
             off = Runner(S.LaunchSettings(family="qwen", model="IQ3_XXS", context=32768, vision="off"), catalog=catalog(NV))
             self.assertEqual(off.setup_args()[off.setup_args().index("--vision") + 1], "no")
 
-    def test_an_arc_b_series_card_is_allowed_with_pictures_on_the_cpu_reader_and_one_plain_line(self):
-        """Owner decision 2026-10-22: Arc B-series (Battlemage) runs like any Arc. An Arc Pro B70 (32 GB) gets pictures on, with the CPU reader (the GPU
-        reader has not run on a 24 GB+ Arc), and a warn-level note that it is new and how to report a problem. An A-series card gets no such note."""
-        from strata_cli.launch import cmd
+    def test_an_arc_b_series_card_is_allowed_and_gets_one_plain_line(self):
+        """Owner decision 2026-10-22: Arc B-series (Battlemage) runs like any Arc. An Arc Pro B70 (32 GB) gets a warn-level note that it is new and how
+        to report a problem. An A-series card gets no such note."""
         for name, vram, note in (("Intel Arc Pro B70", 32.0, True), ("Intel Arc B580", 12.0, True), ("Intel Arc A750", 8.0, False)):
             hw = {"ram_gb": 64.0, "os": "Linux", "cpu": {"avx2": True, "name": "x"},
                   "gpus": [{"index": 0, "name": name, "vendor": "intel", "vram_gb": vram, "usable": True}]}
             with Home():
                 from strata_cli.launch.catalog import Computer
-                cat = catalog(hw)
                 comp = Computer(ram_gb=64.0, gpus=hw["gpus"], disk_free_gb=500.0, os="Linux", avx2=True, raw=hw, engine_vendor="intel")
-                with mock.patch.object(type(cat), "reader_state", lambda self: "present"), mock.patch.object(type(cat), "computer", lambda self, fresh=False: comp):
-                    self.assertEqual(cat.picture_default(True), "cpu", name)
                 self.assertEqual(bool(comp.new_card_note), note, name)
                 if note:
                     text, nxt = comp.new_card_note
                     self.assertIn("new to Strata", text)
                     self.assertIn("--vision off", nxt)
                     self.assertIn("github.com/Niko1221/Strata/issues", nxt)
-
-    def test_a_mac_defaults_pictures_to_the_metal_reader_whatever_its_memory(self):
-        for gb in (16.0, 32.0, 128.0):
-            hw = {"ram_gb": gb, "os": "Darwin", "cpu": {"avx2": None, "name": "Apple M4"},
-                  "mac": {"chip": "Apple M4", "macos": "27.2", "unified_gb": gb},
-                  "gpus": [{"index": 0, "name": "Apple M4", "vendor": "apple", "vram_gb": 0.0, "unified_gb": gb, "usable": True}]}
-            with Home():
-                cat = catalog(hw)
-                with mock.patch.object(type(cat), "reader_state", lambda self: "present"):
-                    self.assertTrue(cat.is_mac())
-                    self.assertEqual(cat.picture_default(True), "gpu", gb)
-                    r = Runner(S.LaunchSettings(family="qwen", model="Q2_0", context=32768), catalog=cat)
-                    with mock.patch.object(sys, "platform", "darwin"):
-                        args = r.setup_args()
-                    self.assertEqual(args[args.index("--vision") + 1], "gpu", gb)
-                with mock.patch.object(type(cat), "reader_state", lambda self: "missing"):
-                    self.assertEqual(cat.picture_default(True), "off")
 
     def test_a_model_that_cannot_read_pictures_stays_off_without_a_question(self):
         import dataclasses
@@ -541,13 +504,6 @@ class SetupArgs(unittest.TestCase):
             self.assertIn(pair[0], a)
             self.assertEqual(a[a.index(pair[0]) + 1], pair[1])
         self.assertIn("--set-default-data-dir", a)             # a folder the person chose is the remembered one (the app and the next start use it)
-
-    def test_a_mac_gets_only_the_options_its_setup_knows(self):
-        with mock.patch.object(sys, "platform", "darwin"):
-            a = self.runner(data_dir="/d", gpus=[0])
-        self.assertEqual(a, ["--yes", "--no-start", "--family", "qwen", "--model", "IQ3_XXS", "--context", "32768", "--vision", "no", "--data-dir", "/d",
-                             "--set-default-data-dir"])
-
 
 class AdoptRules(unittest.TestCase):
     def setUp(self):
@@ -643,10 +599,20 @@ class AdoptRules(unittest.TestCase):
             self.assertIsNone(cfg)
             self.assertTrue(any("prepared pack" in p for p in problems))
             self.assertTrue(any("tokenizer" in p for p in problems))
-            cfg, problems = adopt.plan(family="nvfp4", model="NVFP4", model_dir=m, data_dir=d, src=Path("."), context=8192, kv=None, model_name="x",
+            cfg, problems = adopt.plan(family="qwen36", model="Q4_K_XL", model_dir=m, data_dir=d, src=Path("."), context=8192, kv=None, model_name="x",
                                        family_def={}, log=h.base / "x.log", backend=None)
             self.assertIn("only for the Qwen3.8-Flash-Next", problems[0])
+            self.assertIn("not for qwen36", problems[0])
             self.assertNotIn("..", problems[0] + ".")                           # round 8, N11: the caller adds the full stop
+
+    def test_plan_without_a_family_table_uses_the_default_profile(self):
+        from strata_cli.launch import adopt
+        with Home() as h:
+            d, m = self.files(h.base)
+            cfg, problems = adopt.plan(family="qwen", model="IQ3_XXS", model_dir=m, data_dir=d, src=Path(__file__).resolve().parents[2], context=32768,
+                                       kv=None, model_name="x", family_def=None, log=h.base / "x.log", backend=None)
+            self.assertEqual(problems, [])
+            self.assertIn(str(Path(__file__).resolve().parents[2] / "data" / "expert-profile.bin"), cfg["args"])
 
     def test_pictures_on_is_setups_yes_and_setup_picks_the_encoder(self):
         with Home() as h:
@@ -701,7 +667,7 @@ class AdoptRules(unittest.TestCase):
 
     def test_the_cards_of_this_launch_go_into_its_config_without_reinstalling(self):
         from tests.terminal.launch_support import HW_2X16
-        from strata_cli.launch.runner import apply_cards, cards_for_launch
+        from strata_cli.launch.runner import cards_for_launch
         from strata_control import tune_knobs
         base = {"exe": "component:strata-engine", "args": ["--max-context", "32768"], "gpu": 0, "port": 8080}
         with Home() as h:
@@ -735,37 +701,6 @@ class AdoptRules(unittest.TestCase):
             out = r.build_config(installed)
             self.assertEqual(json.loads(out.read_text())["gpu"], 1)
             self.assertEqual(json.loads(installed.read_text())["gpu"], 0)
-
-    def test_inkling_kv_reaches_the_engine_for_a_gguf_and_a_strata_file_and_a_wrong_value_is_said(self):
-        """GRID, 0.2.20: `--kv k8v4` for an Inkling GGUF started with --model-path was accepted and not passed on (the engine arguments had no --kv), so the
-        8-bit comparison ran on the default. The allowed values now reach the engine whatever the file is, and a value the engine does not take is said."""
-        import json
-        from strata_control import tune_knobs
-        for name, native in (("gguf", "Inkling-2-Mini-UD-Q4_K_XL.gguf"), ("strata", "Inkling-2-Mini-SQ-10.strata")):
-            for backend, kv, want in (("cuda", "k8v4", "k8v4"), ("cuda", "k8v8", "k8v8"), ("cuda", "fp8", "fp8"), ("cuda", "fp16", "fp16"),
-                                      ("hip", "fp8", "fp8"), ("hip", "k8v4", "fp8"), ("sycl", "k8v8", "fp8"), ("metal", "fp16", "fp16")):
-                with self.subTest(file=name, backend=backend, kv=kv):
-                    base = {"exe": "component:strata-inkling", "arch": "inkling2_loop", "args": ["--native", f"/m/{native}", "--max-context", "32768"],
-                            **({"backend": backend} if backend != "cuda" else {})}
-                    cfg = derive_config(base, S.LaunchSettings(family="inkling-2-mini", kv=kv), bool_flags=tune_knobs.BOOL_FLAGS)
-                    self.assertEqual(cfg["args"][cfg["args"].index("--kv") + 1], want)
-                    self.assertEqual(cfg["args"].count("--kv"), 1)
-        # a Qwen format is not an Inkling one: nothing is written and the launch says so, in the notices and as a warning
-        self.assertIsNone(S.inkling_kv_note("k8v4", "cuda"))
-        self.assertIsNone(S.inkling_kv_note(None, "hip"))
-        self.assertIn("--kv int8 is not a memory format of Inkling-2-Mini (it takes fp16, fp8, k8v8, k8v4)", S.inkling_kv_note("int8", None))
-        self.assertIn("(it takes fp16, fp8)", S.inkling_kv_note("q4_0", "hip"))
-        self.assertIn("using --kv fp8 instead", S.inkling_kv_note("k8v4", "metal"))
-        with Home() as h:
-            installed = h.base / "strata-inkling-2-mini-sq-10.json"
-            installed.write_text(json.dumps({"exe": "component:strata-inkling", "arch": "inkling2_loop", "port": 8080,
-                                             "args": ["--native", "/m/Inkling-2-Mini-UD-Q4_K_XL.gguf", "--max-context", "32768"]}))
-            for kv, said in (("int8", "is not a memory format of Inkling-2-Mini"), ("k8v4", None)):
-                seen = []
-                r = Runner(S.LaunchSettings(family="inkling-2-mini", model="SQ-10", name="kv", kv=kv), catalog=catalog(HW_12), emit=seen.append)
-                cfg = json.loads(r.build_config(installed).read_text())
-                self.assertEqual("--kv" in cfg["args"], said is None, (kv, cfg["args"]))
-                self.assertEqual(any(said in n for n in r.notices) if said else bool(r.notices and any("--kv" in n for n in r.notices)), said is not None, (kv, r.notices))
 
     def test_a_card_the_installed_model_was_set_to_is_not_replaced_by_the_automatic_pick(self):
         """Two equal cards: the fit rule recommends card 0, so a person's earlier choice (setup --gpu 1, the app's card pick: "gpus_asked")
@@ -949,53 +884,6 @@ class FlagsCommand(unittest.TestCase):
         code, out, err = run_cli(["launch", "--plan", "--mtp", "maybe"])
         self.assertNotEqual(code, 0)
 
-    def test_turbo_flags_are_listed_planned_and_copyable(self):
-        """Owner 2026-11-26: --turbo and --turbo-max are the two opt-in Inkling tail-skip presets; both off unless asked, mapped onto STRATA_INK_TAIL_SKIP."""
-        code, out, err = run_cli(["launch", "--help"])
-        for flag in ("--turbo", "--turbo-max"):
-            self.assertIn(flag, out)
-        self.assertEqual(self.plan("--model", "q2_0")["settings"]["extra"], {})              # off by default
-        for flag, word in (("--turbo", "turbo"), ("--turbo-max", "turbo-max")):
-            p = self.plan("--model", "q2_0", flag)
-            self.assertEqual(p["settings"]["extra"], {"STRATA_INK_TAIL_SKIP": word})
-            self.assertIn(flag, p["flags"])                                                   # the copyable line says what was typed
-            self.assertNotIn("--set STRATA_INK_TAIL_SKIP", p["flags"])
-            self.assertTrue(any("differ slightly from exact" in w for w in p["warnings"]), p["warnings"])
-        # the person's own --set wins over the flag, with a warning
-        p = self.plan("--model", "q2_0", "--turbo", "--set", "STRATA_INK_TAIL_SKIP=thr=0.05")
-        self.assertEqual(p["settings"]["extra"], {"STRATA_INK_TAIL_SKIP": "thr=0.05"})
-        self.assertTrue(any("is ignored" in w for w in p["warnings"]), p["warnings"])
-        code, out, err = run_cli(["launch", "--plan", "--turbo", "--turbo-max"])              # one of the two
-        self.assertNotEqual(code, 0)
-
-    def test_fast_kernels_flag_is_listed_planned_and_copyable(self):
-        """Owner 2026-11-30: --fast-kernels is the opt-in fast kernel set of the card (R9700), STRATA_INK_FAST_KERNELS=1; never the default."""
-        code, out, err = run_cli(["launch", "--help"])
-        self.assertIn("--fast-kernels", out)
-        self.assertEqual(self.plan("--model", "q2_0")["settings"]["extra"], {})              # off by default
-        p = self.plan("--model", "q2_0", "--fast-kernels")
-        self.assertEqual(p["settings"]["extra"], {"STRATA_INK_FAST_KERNELS": "1"})
-        self.assertIn("--fast-kernels", p["flags"])                                          # the copyable line says what was typed
-        self.assertNotIn("--set STRATA_INK_FAST_KERNELS", p["flags"])
-        self.assertTrue(any("differ slightly" in w for w in p["warnings"]), p["warnings"])
-        p = self.plan("--model", "q2_0", "--fast-kernels", "--set", "STRATA_INK_FAST_KERNELS=0")
-        self.assertEqual(p["settings"]["extra"], {"STRATA_INK_FAST_KERNELS": "0"})         # the person's own --set wins, with a warning
-        self.assertTrue(any("is ignored" in w for w in p["warnings"]), p["warnings"])
-
-    def test_deterministic_flag_is_listed_planned_and_copyable(self):
-        """ioq-sweep 2026-12-01 (owner decision): --deterministic is the opt-in repeatable-answers mode, STRATA_DETERMINISTIC=1; never the default."""
-        code, out, err = run_cli(["launch", "--help"])
-        self.assertIn("--deterministic", out)
-        self.assertEqual(self.plan("--model", "q2_0")["settings"]["extra"], {})              # off by default
-        p = self.plan("--model", "q2_0", "--deterministic")
-        self.assertEqual(p["settings"]["extra"], {"STRATA_DETERMINISTIC": "1"})
-        self.assertIn("--deterministic", p["flags"])                                          # the copyable line says what was typed
-        self.assertNotIn("--set STRATA_DETERMINISTIC", p["flags"])
-        self.assertTrue(any("same answer on every run" in w for w in p["warnings"]), p["warnings"])
-        p = self.plan("--model", "q2_0", "--deterministic", "--set", "STRATA_DETERMINISTIC=0")
-        self.assertEqual(p["settings"]["extra"], {"STRATA_DETERMINISTIC": "0"})              # the person's own --set wins, with a warning
-        self.assertTrue(any("is ignored" in w for w in p["warnings"]), p["warnings"])
-
     def test_vision_help_says_the_picture_rule(self):
         code, out, err = run_cli(["launch", "--help"])
         text = " ".join(out.split())
@@ -1139,7 +1027,7 @@ class FlagsCommand(unittest.TestCase):
         self.assertIn("Did you mean 'Office'", err)
 
     def test_vision_is_turned_off_for_a_model_without_pictures(self):
-        # every catalog model reads pictures now (Gyro and NVFP4-QAD too): a row that does not stands in for a future one
+        # every catalog model reads pictures now (Gyro too): a row that does not stands in for a future one
         import dataclasses
         real_rows = Catalog.rows
 

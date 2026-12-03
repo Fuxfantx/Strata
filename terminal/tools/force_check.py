@@ -84,10 +84,7 @@ class Engine:
                                   cwd=cfg.get("cwd"), env=env, bufsize=1, start_new_session=True)
 
     def ready(self):
-        for line in self.p.stdout:
-            if line.startswith("READY"):
-                return True
-        return False
+        return any(line.startswith("READY") for line in self.p.stdout)
 
     def gen(self, ids, n):
         self.p.stdin.write("GEN %d %s\n" % (n, ",".join(map(str, ids))))

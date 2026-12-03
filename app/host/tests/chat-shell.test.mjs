@@ -28,11 +28,11 @@ test('chat metrics ignore another session and all-request totals',()=>{
  assert.equal(chatMetrics({...session,statsAvailable:false},null).total,null);
  assert.equal(chatMetrics(null,null).pct,null);
 });
-test('native file actions use explicit argument arrays and reject traversal and symlinks',async()=>{
+test('native file actions use explicit argument arrays and reject traversal and symlinks',async(t)=>{
  const root=await mkdtemp(join(tmpdir(),'strata-artifact-test-'));
  try {
   const examplesDir=join(root,'examples'),previewsDir=join(root,'copies');await mkdir(examplesDir);
-  await writeFile(join(examplesDir,'a file.md'),'Example');await writeFile(join(root,'private.md'),'Outside');await symlink(join(root,'private.md'),join(examplesDir,'outside.md'));
+  await writeFile(join(examplesDir,'a file.md'),'Example');await writeFile(join(root,'private.md'),'Outside');try {await symlink(join(root,'private.md'),join(examplesDir,'outside.md'));}catch (e) {if (e.code === 'EPERM' || e.code === 'EACCES') {t.skip('creating a symlink needs Windows developer mode');return;} throw e;}
   const calls=[];const deps={examplesDir,previewsDir,platform:'darwin',launch:async(...args)=>calls.push(args)};
   await openArtifact({action:'reveal',path:'/examples/a file.md'},deps);
   assert.deepEqual(calls[0],['open',['-R',await realpath(join(examplesDir,'a file.md'))]]);

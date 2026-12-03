@@ -15,7 +15,6 @@ import os
 import tempfile
 import time
 import unittest
-import urllib.request
 from pathlib import Path
 from unittest import mock
 

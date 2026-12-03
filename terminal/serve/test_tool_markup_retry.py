@@ -306,8 +306,8 @@ class ServerRetry(unittest.TestCase):
         self.assertEqual(r.get("strata_unread_tool_markup"), want)
 
 
-class JsonAndInklingHoldAndMinFloor(unittest.TestCase):
-    """P0: JSON markup_names, JsonOutputParser/InklingOutputParser ToolMarkupHold, and strata_min_completion_tokens."""
+class JsonMarkupHoldAndMinFloor(unittest.TestCase):
+    """P0: JSON markup_names, JsonOutputParser ToolMarkupHold, and strata_min_completion_tokens."""
 
     def test_json_markup_names_extracted(self):
         raw = 'Checking.\n<tool_call>\n{"name": "psh", "arguments": {"command": "ls"}}\n</tool_call>'
@@ -324,7 +324,8 @@ class JsonAndInklingHoldAndMinFloor(unittest.TestCase):
         svc.parser_cls = JsonOutputParser
         evs = []
         done = None
-        for kind, payload in svc.run([1, 2, 3], True, TOOLS, 4000, {}, cancel=mock.MagicMock(is_set=lambda: False), declared_only=True):
+        for kind, payload in svc.run([1, 2, 3], True, TOOLS, 4000, {}, cancel=mock.MagicMock(is_set=lambda: False),
+                                     declared_only=True):
             if kind == "event":
                 evs.append(payload)
             elif kind == "done":

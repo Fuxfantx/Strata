@@ -21,7 +21,7 @@ test('existing flat and Strata-layout weights are found; partial, wrong-header a
  assert.equal(locateModelFile(folder,model),flat);
  writeFileSync(flat,bytes.subarray(0,5)); assert.equal(locateModelFile(folder,model),null);
  writeFileSync(flat,Buffer.from('bad!small-known-fixture')); assert.equal(locateModelFile(folder,model),null);
- rmSync(flat); const outside=join(home,'external.gguf');writeFileSync(outside,bytes);symlinkSync(outside,flat);
+ rmSync(flat); const outside=join(home,'external.gguf');writeFileSync(outside,bytes);try {symlinkSync(outside,flat);} catch (e) {if (e.code === 'EPERM' || e.code === 'EACCES') {t.skip('creating a symlink needs Windows developer mode');return;} throw e;}
  assert.equal(locateModelFile(folder,model),null);rmSync(flat);
  mkdirSync(join(folder,model.id));const nested=join(folder,model.id,model.source.file);writeFileSync(nested,bytes);
  assert.equal(locateModelFile(folder,model),nested);

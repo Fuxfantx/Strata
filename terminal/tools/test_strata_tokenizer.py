@@ -406,6 +406,12 @@ class PreTokenizerType(unittest.TestCase):
         self.assertEqual(ST.pre_tokenizer_kind(""), "qwen35")
         for p in ("deepseek3", "deepseek-v3", "deepseek-llm", "deepseek41"):
             self.assertEqual(ST.pre_tokenizer_kind(p), "deepseek3", p)
+        # Hy4-Flash names the same list as deepseek-v3 in llama-vocab.cpp
+        self.assertEqual(ST.pre_tokenizer_kind("hy_v4"), "deepseek3")
+        toks = ["a", "b", "ab", "1", "12", "1234", "\u4f60\u597d", " x", " ", "\n"]
+        text = "ab 1234\u4f60\u597d\n x"
+        self.assertEqual(ST.Tokenizer(toks, [], None, "hy_v4")._split(text),
+                         ST.Tokenizer(toks, [], None, "deepseek3")._split(text))
 
     def test_qwen2_and_qwen35_differ_on_combining_marks(self):
         # The two rules are identical except `p{M}`: a combining mark groups with the letters under qwen35
@@ -429,8 +435,6 @@ class PreTokenizerType(unittest.TestCase):
 
     def test_from_gguf_refuses_an_unknown_type(self):
         import tempfile
-        import struct
-        from gguf_reader import GGUF_MAGIC
         from gguf_writer import GGUFWriter
         w = GGUFWriter()
         w.add("tokenizer.ggml.model", "gpt2")

@@ -5,15 +5,14 @@ screen; the app must still be alive after every key. The same file runs on Windo
 from __future__ import annotations
 
 import asyncio
-import os
 import random
 import unittest
 from unittest import mock
 
-from strata_cli.launch import access, store
+from strata_cli.launch import access
 from strata_cli.launch import settings as S
 from strata_cli.launch.app import LaunchApp
-from tests.terminal.launch_support import HW_12, HW_24, HW_2X16, Home, text_of
+from tests.terminal.launch_support import HW_12, HW_2X16, Home, text_of
 from tests.terminal.test_launch_tui import FakeRunner, make_ctx
 
 HW_H100 = {"ram_gb": 1024.0, "os": "Test OS", "cpu": {"avx2": True, "name": "test cpu"},
@@ -129,7 +128,7 @@ class Walk(unittest.TestCase):
                     if key == "enter" and step == "save":            # starts the launch and leaves; test_run_paths covers it
                         continue
                     await pilot.press(key)
-                    await settle(pilot)
+                    await settle(pilot, 1)           # one frame is enough for the key-sweep: 35 keys x 8 screens x 2 sizes
                     await dismiss_extras(app, pilot)
                     self.assertTrue(alive(app), f"app died: key {key!r} on {step} ({pick}, {size})")
                     if app.screen_stack and type(app.screen).__name__ in ("RunScreen",):

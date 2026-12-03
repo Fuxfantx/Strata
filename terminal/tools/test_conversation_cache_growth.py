@@ -9,6 +9,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))   # runnable as tools/test_x.py from the repo root too
+HERE = Path(__file__).resolve().parent
 
 from tools.conversation_cache_growth import NAMES, SECRET, SETTINGS, STATE_KEYS, verify
 
@@ -62,16 +63,16 @@ class GrowthGate(unittest.TestCase):
                     verify(result)
 
     def test_optimized_python_rejects_missing_reuse(self):
-        code = ('from tools.test_conversation_cache_growth import fixture,verify; '
+        code = ('from test_conversation_cache_growth import fixture,verify; '
                 'r=fixture(); [p.update(reused_kv_bytes=0) for p in r["arms"][1]["parks"]]; verify(r)')
-        run = subprocess.run([sys.executable,'-O','-c',code],capture_output=True,text=True)
+        run = subprocess.run([sys.executable,'-O','-c',code],capture_output=True,text=True,cwd=HERE)
         self.assertNotEqual(run.returncode,0)
         self.assertIn('did not reuse KV bytes',run.stderr)
 
     def test_dry_run_leaves_server_and_output_alone(self):
         with tempfile.TemporaryDirectory() as tmp:
             output = Path(tmp)/'absent'
-            run = subprocess.run([sys.executable,'tools/conversation_cache_growth.py','--config','/absent',
+            run = subprocess.run([sys.executable,HERE / 'conversation_cache_growth.py','--config','/absent',
                                   '--engine','/absent','--output',str(output)],capture_output=True,text=True)
             self.assertEqual(run.returncode,0,run.stderr)
             self.assertFalse(output.exists())

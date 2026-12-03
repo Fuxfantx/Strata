@@ -146,8 +146,6 @@ class Ctx:
         cached = getattr(self, "_term", None)
         if key is not None and cached is not None and cached[0] == key:
             return cached[1]
-        if self.settings.family in ("hy4-flash", "inkling-2-mini"):
-            return ""
         try:
             from strata_cli.launch.runner import Runner as PlanRunner
             resolved = PlanRunner(self.settings, catalog=self.catalog).resolved_drafting(self.settings.family)
@@ -292,10 +290,17 @@ class Ctx:
             return None
 
     def engine_exe(self) -> str | None:
+        """The installed engine's program, from the component manifests only: this is asked on every repaint, and
+        `ec.status()` probes the hardware for its display fields (slow PowerShell reads on Windows)."""
         try:
             from strata_control import engine_component as ec
-            rep = ec.status()
-            return (rep.get("engine") or {}).get("exe") if rep.get("usable") else None
+            base = ec.components_dir()
+            found, _ = ec.scan(base)
+            if not found:
+                return None
+            pinned = ec.pinned_folder(base)
+            chosen = next((c for c in found if c.root.name == pinned), None) or max(found, key=lambda c: ec._version_key(c.version))
+            return str(chosen.exe)
         except Exception:                                    # noqa: BLE001
             return None
 

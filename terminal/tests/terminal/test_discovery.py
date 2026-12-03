@@ -188,6 +188,23 @@ class GuiLayout(unittest.TestCase):
         self.assertEqual(plan["issues"], [])
         self.assertEqual(plan["candidate_selection"]["model"], "Gyro-S")
 
+    def test_import_scans_each_folder_it_looks_into_once(self):
+        top = self.base / "above"
+        model = top / "nested" / "gyro-s"
+        model.mkdir(parents=True)
+        (model / GYRO_S).write_bytes(gyro_s_bytes())
+        calls = []
+        real = models._list_gguf
+
+        def counting(folder):
+            calls.append(Path(folder))
+            return real(folder)
+
+        with mock.patch.object(models, "_list_gguf", side_effect=counting):
+            plan = models.plan_import(str(top))
+        self.assertEqual(plan["candidate_selection"]["model"], "Gyro-S")
+        self.assertEqual(len(calls), len(set(calls)), calls)      # one directory scan per folder, not two
+
     def test_import_recognises_gyro_m(self):
         folder = self.base / "gyro-m"
         folder.mkdir()
@@ -280,6 +297,24 @@ class GuiLayout(unittest.TestCase):
         self.assertEqual(st.remaining_gb, 0.0)
         self.assertIn("Already downloaded", st.headline())
         self.assertIn("The model needs nothing more", st.headline())
+
+    def test_the_plan_reads_the_missing_file_list_once(self):
+        class Footprint:
+            data_dir = None
+            mmproj = None
+
+            def __init__(self):
+                self.calls = 0
+
+            def missing(self):
+                self.calls += 1
+                return []
+
+        fp = Footprint()
+        with mock.patch.object(discovery, "footprint", return_value=fp):
+            st = modelstate.assess(self.catalog(), "gyro", "Gyro-S", vision="off", config=self.config_path, rows=[])   # (the row list itself asks the table's own question)
+        self.assertTrue(st.installed)
+        self.assertEqual(fp.calls, 1)                            # the weights check and the helper list share one file-existence pass
 
     def test_only_the_draft_layer_missing_says_so_with_its_size(self):
         (self.docs / "mtp" / "rt" / "experts.bin").unlink()

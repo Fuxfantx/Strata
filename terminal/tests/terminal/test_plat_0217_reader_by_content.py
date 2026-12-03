@@ -9,16 +9,13 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import io
-import json
-import os
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
 import setup
-from strata_control import pictures
-from tests.terminal.test_pictures import BODY, NAME, TINY, Layout
+from tests.terminal.test_pictures import BODY, NAME, Layout
 
 OTHER_NAME = "q38-mmproj-BF16.gguf"
 WRONG_SAME_SIZE = bytes(reversed(BODY))                          # a reader of another model: same size, other bytes

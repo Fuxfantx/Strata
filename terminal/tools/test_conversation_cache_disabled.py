@@ -9,6 +9,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))   # runnable as tools/test_x.py from the repo root too
+HERE = Path(__file__).resolve().parent
 
 from tools.conversation_cache_disabled import NAMES, SETTINGS, STATE_KEYS, common_args, state_hashes, verify
 
@@ -79,9 +80,9 @@ class DisabledCacheGateTest(unittest.TestCase):
                     verify(result)
 
     def test_optimized_python_still_rejects(self):
-        code = ('from tools.test_conversation_cache_disabled import fixture, verify; '
+        code = ('from test_conversation_cache_disabled import fixture, verify; '
                 'r=fixture(); r["arms"][1]["records"][0]["ids"]=[5]; verify(r)')
-        p = subprocess.run([sys.executable, '-O', '-c', code], capture_output=True, text=True)
+        p = subprocess.run([sys.executable, '-O', '-c', code], capture_output=True, text=True, cwd=HERE)
         self.assertNotEqual(p.returncode, 0)
         self.assertIn('output differs', p.stderr)
 
@@ -95,7 +96,7 @@ class DisabledCacheGateTest(unittest.TestCase):
     def test_dry_run_does_not_load_or_create_output(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / 'absent'
-            p = subprocess.run([sys.executable, 'tools/conversation_cache_disabled.py', '--config', '/absent',
+            p = subprocess.run([sys.executable, HERE / 'conversation_cache_disabled.py', '--config', '/absent',
                                 '--upstream', '/absent', '--candidate', '/absent', '--output', str(out)],
                                capture_output=True, text=True)
             self.assertEqual(p.returncode, 0, p.stderr)

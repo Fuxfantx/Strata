@@ -16,7 +16,6 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-import setup
 from strata_cli.launch import cmd, modelstate
 from strata_cli.launch.runner import Runner
 from tests.terminal.launch_support import HW_12, Home, catalog, run_cli

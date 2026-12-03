@@ -1,6 +1,6 @@
 // The saved Monitor picture when a model is loaded (the normal case) starts with the Strata logo alone and the models/time line.
 // (QA follow-up: it was checked with a loaded model through the real page; the picture is the one of the Monitor screen, which shows the
-// loaded models. NativeMonitor.tsx is not used by any screen, so it needs no header.)
+// loaded models. No second component renders a Monitor picture, so it needs no header of its own.)
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
@@ -22,7 +22,7 @@ test('no screen renders NativeMonitor, so the Monitor screen is the only picture
   const dirs = ['../src/screens/', '../src/app/', '../src/components/'];
   for (const dir of dirs) {
     for (const name of await readdir(new URL(dir, import.meta.url))) {
-      if (!/\.tsx?$/.test(name) || name === 'NativeMonitor.tsx') continue;
+      if (!/\.tsx?$/.test(name)) continue;
       assert.doesNotMatch(await read(dir + name), /<NativeMonitor\b|from '\.\/NativeMonitor'|from '\.\.\/components\/NativeMonitor'/, `${dir}${name}`);
     }
   }

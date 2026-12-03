@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "description": "worked example: promote block 1's two standard attention projections to f16 and keep every other tensor at the pack's type.  The MLA q_b/kv/v_b promotion is deliberately not in this example: their fused path still assumes the block-quantised type, so a plan that promotes them is not a valid A/B until the engine handles that path",
+  "rules": [
+    { "pattern": "^blk\\.1\\.attn_(q_a|output)\\.weight$", "type": "f16",
+      "note": "format A/B on identical decoded weights: isolates the CSQ kernel's contribution from the quantizer's" },
+    { "pattern": ".*", "type": "keep" }
+  ]
+}

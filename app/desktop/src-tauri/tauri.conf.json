@@ -4,7 +4,7 @@
   "identifier": "ai.strata.desktop",
   "build": {
     "beforeBuildCommand": "node scripts/prepare-harness-bundle.mjs",
-    "frontendDist": "empty-dist"
+    "frontendDist": "../../host/dist"
   },
   "app": {
     "withGlobalTauri": false,

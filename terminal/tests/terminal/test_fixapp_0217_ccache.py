@@ -28,8 +28,8 @@ class ConfigureKeepsTheLauncherOff(unittest.TestCase):
     def test_the_configure_turns_ggml_s_compiler_launcher_off(self):
         self.assertIn("-DGGML_CCACHE=OFF", self.configure(["-DSTRATA_ENABLE_CUDA=ON"]))
 
-    def test_the_vision_and_hip_configures_get_it_too(self):
-        self.assertIn("-DGGML_CCACHE=OFF", self.configure(["-DSTRATA_VISION_CUDA=OFF"]))
+    def test_a_configure_with_no_definitions_gets_it_too(self):
+        self.assertIn("-DGGML_CCACHE=OFF", self.configure([]))
 
     def test_a_definition_of_the_caller_comes_after_and_wins(self):
         conf = self.configure(["-DGGML_CCACHE=ON"])

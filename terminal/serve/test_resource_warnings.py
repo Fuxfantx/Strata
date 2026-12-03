@@ -3,7 +3,6 @@
     python -m unittest serve.test_resource_warnings
 """
 import gc
-import os
 import sys
 import tempfile
 import unittest

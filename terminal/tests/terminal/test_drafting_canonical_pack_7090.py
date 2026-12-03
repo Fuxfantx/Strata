@@ -178,9 +178,9 @@ class SetupRule(unittest.TestCase):
 
     def test_step_6_never_hands_dflash2_to_the_canonical_pack(self):
         text = (ROOT / "setup.py").read_text(encoding="utf-8")
-        i = text.index('q2_avx = model == "Q2_0" and avx512 and family == "qwen"\n    if not ready and (picked := auto_drafter(')
+        i = text.index('q2_avx = model == "Q2_0" and avx512 and family == "qwen"\n    if (picked := auto_drafter(')
         j = text.index("a.drafter, a.drafter_auto = None, False", i)
-        self.assertIn('if q2_avx and not ready and getattr(a, "drafter", None) == "dflash2":', text[i:j])
+        self.assertIn('if q2_avx and getattr(a, "drafter", None) == "dflash2":', text[i:j])
         self.assertLess(j, text.index("mtp_fetch = 5.2 if"))
 
 

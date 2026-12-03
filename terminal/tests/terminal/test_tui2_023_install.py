@@ -36,13 +36,14 @@ class ReplayedFeedWords(test_updater.UpdaterCase):
 
 
 def stub_release(folder: Path, body: str) -> str:
+    platform = "windows-arm64" if (os.environ.get("PROCESSOR_ARCHITECTURE") or "").upper() == "ARM64" else "windows-x86_64"
     folder.mkdir(parents=True)
     archive = folder / "terminal.zip"
     with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as z:
-        z.writestr("strata-terminal-0.1.48-windows-x86_64/bin/strata.cmd", body)
-        z.writestr("strata-terminal-0.1.48-windows-x86_64/strata.py", "# stub\n")
+        z.writestr(f"strata-terminal-0.1.48-{platform}/bin/strata.cmd", body)
+        z.writestr(f"strata-terminal-0.1.48-{platform}/strata.py", "# stub\n")
     (folder / "install-manifest.txt").write_text(
-        f"windows-x86_64 0.1.48 terminal.zip {hashlib.sha256(archive.read_bytes()).hexdigest()} {archive.stat().st_size}\n")
+        f"{platform} 0.1.48 terminal.zip {hashlib.sha256(archive.read_bytes()).hexdigest()} {archive.stat().st_size}\n")
     return "file:///" + folder.as_posix()
 
 

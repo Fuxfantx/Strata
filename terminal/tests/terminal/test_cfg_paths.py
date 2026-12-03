@@ -15,7 +15,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from strata_control import cfg_paths, doctor, engine_component as ec, profiles, runtime, updater  # noqa: E402
+from strata_control import cfg_paths, doctor, profiles, runtime, updater  # noqa: E402
 from tests.terminal.test_updater import PLATFORM, UpdaterCase  # noqa: E402
 
 WINDOWS = os.name == "nt"

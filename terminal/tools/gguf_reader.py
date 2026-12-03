@@ -30,7 +30,7 @@ GGML_TYPES: dict[int, str] = {
     21: "IQ3_S", 22: "IQ2_S", 23: "IQ4_XS", 24: "I8", 25: "I16", 26: "I32", 27: "I64",
     28: "F64", 29: "IQ1_M", 30: "BF16", 31: "Q4_0_4_4", 32: "Q4_0_4_8", 33: "Q4_0_8_8",
     34: "TQ1_0", 35: "TQ2_0", 36: "IQ4_NL_4_4", 37: "IQ4_NL_4_8", 38: "IQ4_NL_8_8",
-    39: "MXFP4", 40: "NVFP4", 41: "Q4_0_8_8", 42: "Q2_0", 43: "F8_E4M3",
+    39: "MXFP4", 40: "NVFP4", 41: "Q4_0_8_8", 42: "Q2_0",
     # Agention's llama.cpp fork (agentionai/llama.cpp): the APR trellis expert types (128-value blocks)
     143: "PTQ1_0", 144: "TQ2_T", 145: "TQK6", 146: "TQK7",
     # pair-trellis family added for Gyro-L (agentionai llama.cpp release/gyro-l)
@@ -47,7 +47,7 @@ GGUF_META = {
 # ggml block geometry for the encodings this model uses: (block elements, bytes per block)
 # This is what makes a per-tensor byte count checkable, and it is the contract the kernels share.
 BLOCK_GEOMETRY: dict[str, tuple[int, int]] = {
-    "F32": (1, 4), "F16": (1, 2), "BF16": (1, 2), "F64": (1, 8), "F8_E4M3": (1, 1),
+    "F32": (1, 4), "F16": (1, 2), "BF16": (1, 2), "F64": (1, 8),
     # one value per block: the ISTA-DAS DeepSeek-V4.1 first shard carries the Engram's hash parameters as integer tensors
     "I8": (1, 1), "I16": (1, 2), "I32": (1, 4), "I64": (1, 8),
     "Q4_0": (32, 18), "Q4_1": (32, 20), "Q5_0": (32, 22), "Q5_1": (32, 24),
@@ -62,6 +62,30 @@ BLOCK_GEOMETRY: dict[str, tuple[int, int]] = {
     # TQP5/6/7: fp16 scale + 8*K bytes of a 64-step x K-bit circular stream (K = 5/6/7)
     "TQP5": (128, 42), "TQP6": (128, 50), "TQP7": (128, 58),
 }
+
+# Some families write their own block types at ids other families also use, so the tables above are not enough on their own:
+# the file's architecture decides which reading applies.  This mirrors what the engine does when it loads a pack - ids 144 to
+# 150 mean the Hy4 blocks when the architecture says so, and the trellis blocks otherwise.
+# One format: the four block types are codes only, and each quantised tensor has a `<name>.scale` beside it.
+HY4_TYPE_NAMES = {4: "I32", 43: "F8_E4M3", 148: "ENGRAM_Q4B12", 149: "ENGRAM_Q6B12", 150: "ENGRAM_Q2B12",
+                  151: "CSQ8", 152: "CSQ4", 153: "VQ4_128", 154: "VQ4_64"}
+HY4_BLOCK_GEOMETRY = {
+    "I32": (1, 4), "F8_E4M3": (1, 1),
+    "CSQ8": (512, 192), "CSQ4": (512, 128), "VQ4_128": (512, 112), "VQ4_64": (512, 96),
+    "ENGRAM_Q4B12": (96, 56), "ENGRAM_Q6B12": (96, 80), "ENGRAM_Q2B12": (96, 32),
+}
+HY4_ARCHITECTURES = frozenset({"hy_v4", "hy_v4_flash"})
+
+
+def type_tables(architecture: str | None):
+    """Type names and block geometry for a file, chosen by the architecture it declares.
+
+    The default tables are returned for every architecture that is not known to reuse these ids, so a caller can always ask
+    without knowing whether the family is special.
+    """
+    if architecture in HY4_ARCHITECTURES:
+        return {**GGML_TYPES, **HY4_TYPE_NAMES}, {**BLOCK_GEOMETRY, **HY4_BLOCK_GEOMETRY}
+    return GGML_TYPES, BLOCK_GEOMETRY
 
 
 @dataclasses.dataclass

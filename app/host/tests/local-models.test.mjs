@@ -14,7 +14,7 @@ const cwd=fileURLToPath(new URL('..',import.meta.url)),pause=ms=>new Promise(r=>
 function fixture(t){const root=mkdtempSync(join(tmpdir(),'strata-local-model-'));t.after(()=>rmSync(root,{recursive:true,force:true}));return root;}
 
 test('bounded reader gets real metadata and rejects fake extensions, partial tensors, unsupported versions and duplicate metadata',t=>{
- const root=fixture(t),file=join(root,'huihui.gguf');ggufFixture(file,{version:2});const info=readGGUF(file);assert.equal(info.metadata['general.architecture'],'qwen3next');assert.equal(info.metadata['tokenizer.ggml.tokens'].count,1);assert.equal(info.parameters,16);
+ const root=fixture(t),file=join(root,'huihui.gguf');ggufFixture(file,{version:2});const info=readGGUF(file);assert.equal(info.metadata['general.architecture'],'qwen4exp');assert.equal(info.metadata['tokenizer.ggml.tokens'].count,1);assert.equal(info.parameters,16);
  const preview=inspectLocalModel(file);assert.equal(preview.variant.quant,'Q4_K_M');assert.equal(preview.variant.contextMax,32768);assert.equal(preview.variant.layerCount,48);assert.equal(preview.variant.experts,128);assert.equal(preview.variant.kvKbPerToken,12);assert.equal(preview.variant.family,'Local models');
  assert.throws(()=>inspectLocalModel(root),/\.gguf|folder/);writeFileSync(file,'not a model');assert.throws(()=>inspectLocalModel(file),/truncated|not a GGUF/);
  ggufFixture(file,{truncate:10});assert.throws(()=>readGGUF(file),/incomplete/);
@@ -32,7 +32,7 @@ test('choosing any shard finds the first, validates every shard and catches miss
  const model=inspectLocalModel(second);assert.equal(model.variant.local.shards,2);assert.ok(model.variant.local.path.endsWith('00001-of-00002.gguf'));assert.equal(model.variant.source.bytes,statSync(first).size+statSync(second).size);
  rmSync(second);assert.throws(()=>inspectLocalModel(first),/Keep every shard/);
  ggufFixture(second,{splitNo:0,splitCount:2});assert.throws(()=>inspectLocalModel(first),/matching set/);
- ggufFixture(second,{splitNo:1,splitCount:2,arch:'llama'});assert.throws(()=>inspectLocalModel(first),/different architectures/);
+ ggufFixture(second,{splitNo:1,splitCount:2,arch:'qwen35moe'});assert.throws(()=>inspectLocalModel(first),/different architectures/);
  rmSync(first);assert.throws(()=>inspectLocalModel(second),/first shard/);
 });
 
@@ -80,6 +80,17 @@ test('HTTP import leaves the running model intact, loads through normal controls
  assert.equal((await call('/api/runtime')).body.instances.length,0);
  } finally {host.kill('SIGTERM');await new Promise(r=>host.once('exit',r));}
 });
+test('the Hy4 family is accepted from a local file, since Strata does not download that pack',(t)=>{
+ const root=fixture(t),file=join(root,'hy4.gguf');
+ ggufFixture(file,{arch:'hy_v4_flash'});
+ const info=inspectLocalModel(file);
+ assert.equal(info.variant.local.architecture,'hy_v4_flash');
+ assert.equal(info.variant.local.shards,1);
+ // the plain Hy4 architecture (the upstream model this branch does not carry) is not one Control accepts
+ const plain=join(root,'hy4-plain.gguf');ggufFixture(plain,{arch:'hy_v4'});
+ assert.throws(()=>inspectLocalModel(plain),/architecture hy_v4 is not supported/);
+});
+
 test('the Flash-Next family\'s own architecture (qwen4exp) is accepted by the importer, not sent to llama-server (#4726)',t=>{
  const root=fixture(t),file=join(root,'flash-next.gguf');
  ggufFixture(file,{arch:'qwen4exp'});

@@ -12,11 +12,12 @@ SCHEMA_VERSION = 1
 
 #: The version people are told: the Strata app's own (app/desktop/src-tauri/Cargo.toml `version`; tests/terminal/test_tuiqa_version.py keeps the
 #: two equal, except for a Terminal-only release such as 0.2.3.1 or 0.2.4, whose app stays 0.2.3). `version()` below is the files' build number, which the engine-compatibility checks compare, so it stays numeric.
-PRODUCT_VERSION = "0.2.24"
+PRODUCT_VERSION = "0.2.23"
 
 
 def version() -> str:
-    """The terminal's version: the VERSION file of an archive, else the source tree's CMake project version."""
+    """The terminal's version: the VERSION file of an archive, else the source tree's CMake project version, else the
+    product version (a checkout of this branch carries no engine CMakeLists to read a build number from)."""
     root = Path(__file__).resolve().parents[1]
     try:
         text = (root / "VERSION").read_text(encoding="utf-8").strip()
@@ -31,4 +32,4 @@ def version() -> str:
             return m.group(1)
     except OSError:
         pass
-    return "unknown"
+    return PRODUCT_VERSION

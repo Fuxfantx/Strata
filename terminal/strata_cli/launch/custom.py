@@ -17,7 +17,7 @@ from typing import Any
 BADGE = "Custom"
 MAX_CFG_BYTES = 1024 * 1024
 KEPT_WORDS = "Only the run settings were removed; your original model files were left where they are."
-FAMILIES_LINE = "Qwen3.8-Flash-Next, Qwen3.6-35B-A3B, HY-4 Flash and Inkling-2-Mini"
+FAMILIES_LINE = "Qwen3.8-Flash-Next, Qwen3.6-35B-A3B and Ornith-1.5-35B-A3B"
 UNSUPPORTED_WORDS = (f"Strata runs compatible fine-tunes and quantizations of {FAMILIES_LINE} (local .strata or .gguf files). "
                      "For any other model type, add it as a Custom model API (llama-server) instead.")
 
@@ -136,7 +136,9 @@ def weight_bytes(source: str | os.PathLike) -> int:
         if p.is_file():
             m = re.match(r"(.+)-\d{5}-of-(\d{5})\.gguf\Z", p.name, re.I)
             if m:
-                return sum(q.stat().st_size for q in p.parent.glob(m.group(1) + "-*-of-" + m.group(2) + ".gguf") if q.is_file())
+                # the set's own shards, by name: group(1) is a name, not a glob pattern (a "[", "*" or "?" in it must not change what is counted)
+                shard = re.compile(re.escape(m.group(1)) + r"-\d{5}-of-" + m.group(2) + r"\.gguf\Z", re.I)
+                return sum(q.stat().st_size for q in p.parent.iterdir() if q.is_file() and shard.match(q.name))
             return p.stat().st_size
         if p.is_dir():
             return sum(q.stat().st_size for q in p.iterdir()

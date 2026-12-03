@@ -10,7 +10,7 @@ What goes in
 ------------
 * a pinned **standalone CPython 3.12.15** (python-build-standalone 20261009, `install_only`), downloaded at BUILD
   time and SHA-256-verified against the pin below (the digests are the ones in that release's SHA256SUMS, the Mac one
-  is also what `setup.sh` pins), so the terminal and the installer cannot drift apart;
+  is also what the Windows installer pins), so the terminal and the installer cannot drift apart;
 * the runtime wheels from the target's lock, `packaging/locks/runtime-<target>-cp312.txt` (made by
   `packaging/lock_wheels.py`), installed into that interpreter with
   `pip install --require-hashes --no-deps --only-binary=:all:` at BUILD time only: every package, direct or
@@ -66,7 +66,7 @@ PYTHON_VERSION = "3.12.15"
 PBS_BASE = f"https://github.com/astral-sh/python-build-standalone/releases/download/{PBS_RELEASE}/"
 
 #: The standalone CPython pins, one per target, from the release's SHA256SUMS. `darwin-arm64` is also what
-#: `setup.sh` pins: a terminal built from one and an installer built from the other are the same interpreter.
+#: `` pins: a terminal built from one and an installer built from the other are the same interpreter.
 PYTHON_PINS = {
     "windows-x86_64": {
         "file": f"cpython-{PYTHON_VERSION}+{PBS_RELEASE}-x86_64-pc-windows-msvc-install_only.tar.gz",
@@ -103,8 +103,6 @@ PAYLOAD = (
     "serve",
     "requirements.txt",
     "requirements-monitor.txt",
-    "docs/MANAGEMENT_PROTOCOL.md",
-    "docs/TERMINAL_LAUNCH.md",         # the README below points at it (`strata launch`); it used to be missing from the archive
     "data/gguf_fingerprints.json",     # `strata models import --plan` names a known file set from this table
     "bench/prompts/standard-v1",       # `strata bench run` (the standard benchmark) sends these frozen requests; hashed byte for byte
 )
@@ -122,22 +120,21 @@ TOOLS_SUBSET = (
 #: the bundled tools and writes a run config naming "component:strata-engine". setup.py runs in its CONTROL mode there
 #: (STRATA_CONTROL_INSTALL=1: no pip, no engine fetch, no compiler). Entry points; their local imports under tools/ come with them.
 #: The same list the app's Control component stages (app/desktop/scripts/stage-control.py uses these names).
-INSTALLER_FILES = ("setup.py", "ref/load.py")   # ref/load.py: strata_pack.py (the Q2_0 AVX-512 repack) imports it
+INSTALLER_FILES = ("setup.py",)   # this branch carries no ref/load.py: canonical_xcheck imports it lazily and only its non-float reference needs it
 #: calibrate: setup.py imports it after a tune (calibrate_config, and the earlier tuning that a rerun applies); it was missing from this
 #: list in 0.1.47, so every launch after a tune failed (#3613, #3467). setup_tool_imports() below also reads setup.py itself, so a tools/
 #: module it starts to import is never forgotten again; tests/terminal/test_bundle_imports.py checks the staged bundle.
 INSTALLER_TOOLS = ("strata_mcp", "iq_pack", "strata_pack", "pack_index", "mtp_fetch", "mtp_pack", "mtp_rt", "draft_vocab",
                    "strata_tokenizer", "gguf_reader", "calibrate")
 #: tools run BY PATH (`python tools/.../x.py`) by setup.py, strata_cli or strata_control: no import names them, so setup_tool_imports() cannot find
-#: them.  setup.py's by-path tools (nvfp4_local_pack, strata_bench, strata_inspect) were missing from the bundle once.
+#: them.  setup.py's by-path tools (strata_bench, strata_inspect) were missing from the bundle once.
 #: tests/terminal/test_bundle_tools_paths.py reads the by-path references out of the source and fails when one is missing from the bundle.
-INSTALLER_SCRIPTS = ("nvfp4_local_pack", "strata_bench", "strata_inspect")
+INSTALLER_SCRIPTS = ("strata_bench", "strata_inspect", "engram_pack")
 INSTALLER_DATA = "data"           # draft vocabularies, expert profiles: 2 MB
 #: gguf-py and llama.cpp's HF converter at the llama.cpp pin (third_party/strata-gguf-py, 1.8 MB, MIT): the preparation tools import them, so
 #: no llama.cpp download is needed to prepare a model (before 0.2.15 the installed Terminal fetched the 170 MB zip for this)
 INSTALLER_THIRD_PARTY = ("third_party/strata-gguf-py",)
 #: the Mac install's tools (setup.py's mac_control_setup runs them by path): Unsloth's many-shard sets become ONE GGUF for the Metal engine (stdlib only, 15 KB)
-INSTALLER_METAL_TOOLS = ("metal_repack", "stream_experts")
 
 #: packages the bundle must import after the install (the API server's and the CLI's).
 PROBE = "import jinja2, yaml, regex, psutil, requests, numpy, PIL, tqdm; print('deps ok')"
@@ -195,63 +192,8 @@ def fetch_python(target: str, cache: Path) -> Path:
     return archive
 
 
-def ignore(directory: str, names: list[str]) -> set[str]:
-    out = {n for n in names if n in ("__pycache__", ".DS_Store") or n.endswith(".pyc")}
-    if "serve" in Path(directory).parts:
-        out.update(
-            n for n in names
-            if (n.startswith("test_") and n.endswith((".py", ".js")))
-            or n in ("fixtures", "mcp_fake_server.py")
-            or n.endswith("_golden.json")
-        )
-    return out
-
-
-def prune_python_stdlib(root: Path, target: str) -> list[str]:
-    """Remove dead non-runtime C headers, static archives, Tcl/Tk, IDLE, turtledemo and ensurepip from the staged standalone Python."""
-    windows = target.startswith("windows")
-    py_root = root / "python"
-    py_xy = PYTHON_VERSION.rsplit(".", 1)[0]
-    lib = py_root / ("Lib" if windows else f"lib/python{py_xy}")
-    gone: list[str] = []
-
-    def remove(path: Path) -> None:
-        if not path.exists() and not path.is_symlink():
-            return
-        gone.append(path.relative_to(root).as_posix())
-        if path.is_dir() and not path.is_symlink():
-            shutil.rmtree(path)
-        else:
-            path.unlink()
-
-    if (py_root / "include").exists() or (py_root / "include").is_symlink():
-        remove(py_root / "include")
-    if (py_root / "tcl").exists() or (py_root / "tcl").is_symlink():
-        remove(py_root / "tcl")
-    for mod in ("idlelib", "turtledemo", "tkinter", "ensurepip"):
-        remove(lib / mod)
-    if windows:
-        dlls = py_root / "DLLs"
-        if dlls.is_dir():
-            for pat in ("tcl*.dll", "tk*.dll", "_tkinter*.pyd"):
-                for f in sorted(dlls.glob(pat)):
-                    remove(f)
-    else:
-        unix_lib = py_root / "lib"
-        if unix_lib.is_dir():
-            for pat in (f"libpython{py_xy}.a", "libtcl*", "libtk*", "tcl8*", "tk8*", "itcl*", "thread*"):
-                for f in sorted(unix_lib.glob(pat)):
-                    if pat == "thread*" and not f.is_dir():
-                        continue
-                    remove(f)
-            for cfg_dir in sorted(lib.glob(f"config-{py_xy}*")):
-                for a_file in sorted(cfg_dir.glob("libpython*.a")):
-                    remove(a_file)
-            dynload = lib / "lib-dynload"
-            if dynload.is_dir():
-                for f in sorted(dynload.glob("_tkinter*")):
-                    remove(f)
-    return gone
+def ignore(_directory: str, names: list[str]) -> set[str]:
+    return {n for n in names if n in ("__pycache__", ".DS_Store") or n.endswith(".pyc")}
 
 
 def lock_for(target: str) -> Path:
@@ -443,17 +385,17 @@ def add_installer(folder: Path, source: Path = ROOT) -> dict:
         (folder / "tools" / f"{name}.py").parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source / "tools" / f"{name}.py", folder / "tools" / f"{name}.py")
         copied.append(f"tools/{name}.py")
-    (folder / "metal" / "tools").mkdir(parents=True, exist_ok=True)
-    for name in INSTALLER_METAL_TOOLS:
-        shutil.copy2(engine_part(source) / "metal" / "tools" / f"{name}.py", folder / "metal" / "tools" / f"{name}.py")
-        copied.append(f"metal/tools/{name}.py")
     if (folder / INSTALLER_DATA).exists():
         shutil.rmtree(folder / INSTALLER_DATA)
     shutil.copytree(source / INSTALLER_DATA, folder / INSTALLER_DATA, ignore=shutil.ignore_patterns("__pycache__"))
     for name in INSTALLER_THIRD_PARTY:
         if (folder / name).exists():
             shutil.rmtree(folder / name)
-        shutil.copytree(engine_part(source) / name, folder / name, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+        # the vendored tree sits beside terminal/ in this checkout; a bundle built from a tree that keeps it under the
+        # engine folder (the upstream layout) still resolves through engine_part()
+        vendor = source.parent / name
+        shutil.copytree(vendor if vendor.is_dir() else engine_part(source) / name, folder / name,
+                        ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
         copied.append(name + "/")
     return {"files": copied, "data": INSTALLER_DATA, "setup_sha256": sha256(folder / "setup.py"),
             "mode": "STRATA_CONTROL_INSTALL=1: downloads the chosen model, prepares it, installs no package and no engine"}
@@ -588,10 +530,6 @@ def main() -> int:
             pip_removed = drop_pip(root, target)            # #5303: the build's tool, not the bundle's
             print(f"  removed pip {pip_removed['version']} and its spare wheel ({len(pip_removed['paths'])} paths)")
             print(f"  wrote {add_sitecustomize(root, target)} (no _wmi in a Strata process)")
-        stdlib_pruned = prune_python_stdlib(root, target)
-        if stdlib_pruned:
-            print(f"  pruned non-runtime stdlib bloat ({len(stdlib_pruned)} paths)")
-        if not args.skip_deps:
             # nothing the bundle writes while it is built may stay: compiled files are rebuilt on first use
             for cache_dir in list(root.rglob("__pycache__")):
                 shutil.rmtree(cache_dir, ignore_errors=True)
@@ -704,7 +642,7 @@ downloads the one you choose (the installer files setup.py and tools/ are in thi
 
 Useful commands
 ---------------
-    strata launch                     choose a model, tune it, serve it and watch it (guided screens; docs/TERMINAL_LAUNCH.md)
+    strata launch                     choose a model, tune it, serve it and watch it (guided screens)
     strata connect opencode           the setup for a coding app on the running server (also codex, claude-code, omp, pi, hermes, openclaw)
     strata --version                  the version and the interpreter it runs on
     strata doctor                     read-only component inventory

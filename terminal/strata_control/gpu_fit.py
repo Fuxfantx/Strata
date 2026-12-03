@@ -9,7 +9,7 @@ The memory arithmetic is native-fit.ts `fitOn` (app/host/src/lib/native-fit.ts) 
 the experts are held first in the graphics memory beyond about DENSE_GB (the dense weights, buffers and a 32K cache), then in RAM beyond
 about SYSTEM_ROOM_GB left for the system; whatever is left would be read from the SSD (`spill_gb`). A split adds the memory of the extra
 cards but every extra card holds its own dense layers and prompt buffers, so each one costs SPLIT_CARD_OVERHEAD_GB of that (an estimate:
-docs/MULTI_GPU.md says each card "holds the dense weights of its layers and its own prompt buffers").
+each card "holds the dense weights of its layers and its own prompt buffers").
 
 Cards that count: not integrated (an iGPU shares the system RAM and is ignored), at least MIN_CARD_GB of graphics memory, flagged usable by
 the caller's own driver checks (NVIDIA RTX 20 or newer, a supported AMD card, ...). A card needs SPLIT_MIN_VRAM_GB to share a model.
@@ -30,7 +30,7 @@ MIN_CARD_GB = 3.5              # admits 4 GB GPUs reporting 3.8-3.9 GiB (GTX 165
 FITS_SPARE_RAM_GB = 4.0        # RAM left beyond the experts below which "fits" becomes "tight"
 SSD_BOUNCE_RING_GB = 1.5       # bounded 1-2 GiB pinned DMA bounce/prefetch ring in RAM for GPU+SSD Only (0 OS swap)
 SSD_MIN_RAM_LRU_GB = 1.0       # minimum bounded RAM LRU cache for CPU+SSD Only streaming
-SPLIT_PROMPT_GAIN = "about 20% faster"   # setup.py's own words for prompts read on two cards (docs/MULTI_GPU.md)
+SPLIT_PROMPT_GAIN = "about 20% faster"   # setup.py's own words for prompts read on two cards
 
 
 def _round1(x: float) -> float:
@@ -241,7 +241,7 @@ def _option(key: str, cards: list[dict], memory_gb: float, ram_gb: float | None)
         words = f"fits: needs {memory_gb:.0f} GB of the {have:.0f} GB available"
     notes = []
     if n >= 2:
-        notes.append(f"prompts are read {SPLIT_PROMPT_GAIN}; the cards share the layers (docs/MULTI_GPU.md)")
+        notes.append(f"prompts are read {SPLIT_PROMPT_GAIN}; the cards share the layers")
         small = [c for c in cards[1:] if float(c.get("vram_gb") or 0) < SPLIT_PROMPT_VRAM_GB - 0.5]
         if small and float(cards[0].get("vram_gb") or 0) >= SPLIT_PROMPT_VRAM_GB - 0.5:
             notes.append(f"{_name(small[0])} is small: it can make prompts slower than the first card alone")
@@ -393,22 +393,12 @@ def is_dgx_spark_card(card: dict | None) -> bool:
     return "gb10" in text or "dgx spark" in text or "spark" in text or "12.1" in text or "sm_121" in text
 
 
-def is_mac_metal_card(card: dict | None, backend: str = "") -> bool:
-    """Apple Silicon unified memory GPU (Metal backend)."""
-    if str(backend or "").lower() == "metal":
-        return True
-    if not isinstance(card, dict):
-        return False
-    text = " ".join(str(card.get(k) or "") for k in ("name", "vendor")).lower()
-    return "apple" in text or "metal" in text
-
-
 def unsloth_kv_default(vram_gb: float, ctx: int, uma: bool = False, explicit_kv: str | None = None) -> str:
     """#6354: default KV cache precision for Unsloth quants.
 
     - Discrete <= 16.5 GB: always int8 (prevents 21-23% 16K/32K prompt slowdown and saves 400+ expert slots on 12 GB).
     - Discrete <= 24.5 GB at >= 64K context: int8.
-    - Any tier at > 8K context or UMA (DGX Spark, Mac Metal, Strix Halo): int8.
+    - Any tier at > 8K context or UMA (DGX Spark, Strix Halo): int8.
     - Explicit user choice (--kv) is always respected.
     """
     if explicit_kv:
@@ -543,33 +533,6 @@ def unsloth_tier_plan(model: str, vram_gb: float, ram_gb: float, ctx: int = 3276
             "estimated_slots": slots, "uniform_max_blob_slots": min(UNSLOTH_TOTAL_EXPERT_PAIRS, int(slots * avg_mib / max_mib)),
             "coverage": adapt["coverage"], "adaptive": adapt,
             "ram_tier": "uma_unified" if fits_all else "uma_budget", "resident_budget_gib": budget,
-            "flags": flags, "notes": notes,
-        }
-
-    if is_mac_metal_card(card, be):
-        unified = max(ram, vram)
-        kv = unsloth_kv_default(unified, c, uma=True, explicit_kv=kv_override)
-        leave = 8.0 if unified >= 48.0 else 4.0
-        usable_gb = min(unified * 0.75, max(4.0, unified - leave))
-        kv_gb = c * 13 * UNSLOTH_KV_BYTES_PER_TOK.get(kv, 1056) / 1e9
-        resident = (arena_gb + dense_gb + kv_gb + 2.0) <= usable_gb
-        mtp = resident or unified >= 96.0
-        mode = "metal_resident" if resident else "metal_stream"
-        slots = UNSLOTH_TOTAL_EXPERT_PAIRS if resident else min(1500, int(max(0.0, (usable_gb - dense_gb - kv_gb) * 1024.0 / avg_mib)))
-        adapt = adaptive_cache_defaults(slots)
-        flags = ["--kv", kv]
-        if not resident:
-            flags.append("--mmap-experts")
-            notes.append("STRATA_METAL_STREAM=1 (streams cold experts from SSD through unified memory)")
-        if not mtp:
-            flags += ["--mtp", "off"]
-        return {
-            "tier": f"mac_metal_{int(round(unified))}gb", "model": model, "backend": "metal", "uma": True, "runnable": True,
-            "kv": kv, "kv_resident": None, "mtp": mtp,
-            "expert_cache_mode": mode, "estimated_slots": slots,
-            "uniform_max_blob_slots": min(UNSLOTH_TOTAL_EXPERT_PAIRS, int(slots * avg_mib / max_mib)),
-            "coverage": adapt["coverage"], "adaptive": adapt,
-            "ram_tier": "uma_unified" if resident else "metal_ssd_stream", "resident_budget_gib": 0,
             "flags": flags, "notes": notes,
         }
 

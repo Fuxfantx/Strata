@@ -300,11 +300,6 @@ def from_legacy(gpu: Any, cards: list[dict], gpu_order: str | None = None, speed
     return roles
 
 
-def is_recommended(roles: dict[int, str], cards: list[dict], vendor: str | None = None) -> bool:
-    rec = recommend(cards, vendor)["roles"]
-    return {i: r for i, r in roles.items() if i in rec} == rec
-
-
 # ---- warnings: only what a person could not know -------------------------------------------------------------------------------------------
 
 def warnings(roles: dict[int, str], cards: list[dict], *, spill_gb: float = 0.0, engine_runs_cpu_only: bool = False) -> list[dict]:

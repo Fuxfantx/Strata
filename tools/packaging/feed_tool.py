@@ -97,7 +97,7 @@ def sign_package(folder: Path, key: dict) -> str:
     payload = ec.signing_payload(manifest)
     manifest["signature"] = signing.sign_bytes(key, payload)
     path.write_text(json.dumps(manifest, indent=1) + "\n", encoding="utf-8")
-    ec.read_manifest_any(Path(folder))                      # still a valid manifest
+    ec.read_manifest(Path(folder))                          # still a valid manifest
     signing.verify_bytes({key["key_id"]: __import__("base64").b64decode(key["public"])}, payload, manifest["signature"])
     return _sha256(path)
 
@@ -216,12 +216,9 @@ def _tree(folder: Path, *, links: bool = False) -> list[tuple[str, Path]]:
 
 
 def pack_engine(folder: Path, out: Path, fmt: str = "tar.gz", *, url_prefix: str = "engine/", prefix: str = "strata-engine") -> dict:
-    """Archive a (signed) engine package folder and return its feed entry. The archive holds the folder's files at its root. The package of a model shape (package_engine.py --shape)
-    gets its component's name as the archive prefix (strata-q4-lite-<version>-...) and its entry names the ``shape``: it goes into the feed member ``shape_engines``."""
+    """Archive a (signed) engine package folder and return its feed entry. The archive holds the folder's files at its root."""
     folder = Path(folder)
-    component = ec.read_manifest_any(folder)
-    if component.shape and prefix == "strata-engine":
-        prefix = component.id
+    component = ec.read_manifest(folder)
     files = _tree(folder)
     installed = sum(p.stat().st_size for _, p in files)
     name = f"{prefix}-{folder.name}.{fmt}"
@@ -232,8 +229,6 @@ def pack_engine(folder: Path, out: Path, fmt: str = "tar.gz", *, url_prefix: str
              "min_runtime": component.min_runtime, "build_id": component.build_id, "format": fmt,
              "url": f"{url_prefix}{name}", "size": archive.stat().st_size, "sha256": _sha256(archive),
              "manifest_sha256": _sha256(folder / ec.MANIFEST), "installed_bytes": installed, "notes": component.notes}
-    if component.shape:
-        entry["shape"] = component.shape
     (Path(out) / (name + ".entry.json")).write_text(json.dumps(entry, indent=1) + "\n", encoding="utf-8")
     return entry
 
@@ -308,7 +303,7 @@ def carried_dsv41(previous_feed: Path, base: str) -> dict:
 def build_feed(out: Path, *, key: dict, sequence: int, channel: str = "stable", engine_dir: Path | None = None,
                control_dir: Path | None = None, app_json: Path | None = None, expires_days: int | None = None,
                now: dt.datetime | None = None, drafters_dir: Path | None = None, models_dir: Path | None = None,
-               shapes_dir: Path | None = None, dsv41_member: dict | None = None) -> dict:
+               dsv41_member: dict | None = None) -> dict:
     now = now or dt.datetime.now(dt.timezone.utc)
     install_manifest = ""
     document: dict = {"schema_version": feedmod.SCHEMA_VERSION, "feed": "strata-updates", "channel": channel,
@@ -319,14 +314,6 @@ def build_feed(out: Path, *, key: dict, sequence: int, channel: str = "stable", 
                                            for p in sorted(Path(engine_dir).glob("*.entry.json"))]}
     if dsv41_member:                              # the frozen DeepSeek engine packages of Strata 0.2.13 and earlier (carried_dsv41)
         document["dsv41"] = dsv41_member
-    if shapes_dir:                                # the engines of model shapes (feed member shape_engines): each entry must name a shape
-        entries = []
-        for p in sorted(Path(shapes_dir).glob("*.entry.json")):
-            item = json.loads(p.read_text(encoding="utf-8"))
-            if not item.get("shape"):
-                raise SystemExit(f"{p.name} names no shape: pack it from a package made with package_engine.py --shape")
-            entries.append(item)
-        document["shape_engines"] = {"packages": entries}
     if drafters_dir:
         document["drafters"] = {"packages": [json.loads(p.read_text(encoding="utf-8"))
                                              for p in sorted(Path(drafters_dir).glob("*.entry.json"))]}
@@ -344,11 +331,6 @@ def build_feed(out: Path, *, key: dict, sequence: int, channel: str = "stable", 
         if len({m["id"] for m in packages}) != len(packages):
             raise SystemExit("two model entries have the same id")
         document["models"] = {"packages": packages}
-    wanted = {m["family"][len("qwen4exp_"):] for m in (document.get("models") or {}).get("packages", []) if str(m.get("family", "")).startswith("qwen4exp_")}
-    have = {e["shape"] for e in (document.get("shape_engines") or {}).get("packages", [])}
-    if wanted - have:                             # a model of its own shape with no engine in the feed could be listed and never run
-        raise SystemExit("the feed lists a model for the shape " + ", ".join(sorted(wanted - have)) + " but no engine for it (build-feed --shapes FOLDER, with the .entry.json "
-                         "that pack-engine wrote for a package made with package_engine.py --shape)")
     if control_dir:
         entries = [json.loads(p.read_text(encoding="utf-8")) for p in sorted(Path(control_dir).glob("*.entry.json"))]
         versions = {e["version"] for e in entries}
@@ -372,7 +354,7 @@ def build_feed(out: Path, *, key: dict, sequence: int, channel: str = "stable", 
     (Path(out) / (feedmod.FEED_NAME + feedmod.SIGNATURE_SUFFIX)).write_text(json.dumps(signature) + "\n", encoding="utf-8")
     arm = Path(out) / feedmod.AARCH64_FEED_NAME
     if arm.exists():                            # a feed folder that already carries its Linux ARM64 copy (make_local_feed.py writes one after its own pass): a later pass
-        arm.write_bytes(payload)                # (the shape engines, say) must not leave that copy behind, or the ARM64 Terminal finds a feed without the engines
+        arm.write_bytes(payload)                # (the models, say) must not leave that copy behind, or the ARM64 Terminal finds a feed without them
         (Path(out) / (feedmod.AARCH64_FEED_NAME + feedmod.SIGNATURE_SUFFIX)).write_text(json.dumps(signature) + "\n", encoding="utf-8")
     if install_manifest:                        # what install.sh / install.ps1 read: platform version url sha256 size, one line per Terminal (Control) package
         (Path(out) / "install-manifest.txt").write_text(install_manifest, encoding="utf-8", newline="\n")
@@ -492,7 +474,6 @@ def main(argv: list[str] | None = None) -> int:
                     help="the last published strata-feed.json: its dsv41 member (the DeepSeek engine of Strata 0.2.13 and earlier) is carried over, frozen")
     bf.add_argument("--carry-dsv41-base", metavar="URL", help="the https folder of the release that holds those archives, e.g. " + DSV41_BASE_EXAMPLE)
     bf.add_argument("--no-dsv41-carry", action="store_true", help="build the feed without the frozen DeepSeek member (a test feed, or the owner's choice)")
-    bf.add_argument("--shapes", type=Path, help="folder of the model-shape engines' .entry.json files (feed member shape_engines; pack-engine writes them for a package made with package_engine.py --shape)")
     bf.add_argument("--models", type=Path, help="folder of the models' <id>.entry.json files (feed member models: the model list setup and the screens show after the built-in ones)")
     bf.add_argument("--drafters", type=Path, help="folder of the DFlash2 drafters' .entry.json files (feed member drafters; pack-drafter writes them)")
     bf.add_argument("--control", type=Path)
@@ -535,10 +516,10 @@ def main(argv: list[str] | None = None) -> int:
                              f"{DSV41_BASE_EXAMPLE} (with the tag of the release that holds the archives), or --no-dsv41-carry")
         member = carried_dsv41(a.carry_dsv41, a.carry_dsv41_base) if a.carry_dsv41 else None
         doc = build_feed(a.out, key=_load_key(a.key), sequence=a.sequence, channel=a.channel, engine_dir=a.engine,
-                         control_dir=a.control, app_json=a.app_json, expires_days=a.expires_days, drafters_dir=a.drafters, models_dir=a.models, shapes_dir=a.shapes,
+                         control_dir=a.control, app_json=a.app_json, expires_days=a.expires_days, drafters_dir=a.drafters, models_dir=a.models,
                          dsv41_member=member)
         print(f"wrote {a.out / feedmod.FEED_NAME} (+ .sig); engines {len((doc.get('engine') or {}).get('packages', []))}, "
-              f"frozen deepseek engines {len((doc.get('dsv41') or {}).get('packages', []))}, shape engines {len((doc.get('shape_engines') or {}).get('packages', []))}, drafters {len((doc.get('drafters') or {}).get('packages', []))}, models {len((doc.get('models') or {}).get('packages', []))}, control {'yes' if 'control' in doc else 'no'}, app {'yes' if 'app' in doc else 'no'}")
+              f"frozen deepseek engines {len((doc.get('dsv41') or {}).get('packages', []))}, drafters {len((doc.get('drafters') or {}).get('packages', []))}, models {len((doc.get('models') or {}).get('packages', []))}, control {'yes' if 'control' in doc else 'no'}, app {'yes' if 'app' in doc else 'no'}")
     elif a.cmd == "set-app-platform":
         url = a.url or f"https://github.com/Niko1221/Strata/releases/latest/download/{a.archive.name}"
         entry = set_app_platform(a.app_json, target=a.target, archive=a.archive, signature_file=a.sig, url=url, version=a.version,
@@ -549,7 +530,7 @@ def main(argv: list[str] | None = None) -> int:
         loaded = feedmod.fetch(a.source, trusted)
         print(f"ok: sequence {loaded.sequence}, channel {loaded.channel}, signed by {loaded.key_id}, "
               f"{len(loaded.engine)} engine packages, control {len(loaded.control)}, app {'yes' if loaded.app else 'no'}"
-              + (f", {len(loaded.shape_engines)} shape engines ({', '.join(sorted({p.shape for p in loaded.shape_engines}))})" if loaded.shape_engines else "")
+              + ""
               + (f", {len(loaded.models)} models ({', '.join(m.id for m in loaded.models)})" if loaded.models else ""))
         if loaded.models_dropped:                 # Control would skip these: a signed feed must not carry them
             print(*loaded.models_dropped, sep=chr(10), file=sys.stderr)

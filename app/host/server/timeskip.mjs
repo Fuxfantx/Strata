@@ -430,7 +430,7 @@ export function createTimeSkip({ repoRoot, python, pythonArgs = [], timeoutMs = 
      * Start a run. Returns as soon as the job has been *accepted*; the caller follows the run id.
      *
      * Note the deliberate absence of a `reviseCommand` argument: a revision is performed by the
-     * Harness through `integrations/harness/revise_once.py`, and letting an HTTP caller supply an
+     * app's own assistant (`server/timeskip-revise.mjs`), and letting an HTTP caller supply an
      * arbitrary shell command would hand a remote caller command execution. The path is configured,
      * not requested.
      */

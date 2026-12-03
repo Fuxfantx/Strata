@@ -68,9 +68,10 @@ class GyroCatalog(unittest.TestCase):
         intel = hardware(28.0, 16.0)
         intel["gpus"] = [{**g, "vendor": "intel"} for g in intel["gpus"]]
         self.assertIn("Gyro-M", s.recommend(intel)["why"])       # the SYCL engine has the trellis kernels (0.2.2)
-        # Below Gyro-S's 27.6 GB + room, Gyro is never picked; Inkling-2-Mini covers 8-27 GB PCs and <8 GB RAM returns None.
-        self.assertEqual(s.recommend(hardware(12.0, 8.0))["family"], "inkling-2-mini")
-        self.assertEqual(s.recommend(hardware(16.0, 11.0))["family"], "inkling-2-mini")
+        # Below Gyro-S's 27.6 GB + room nothing is recommended here: Inkling-2-Mini (which covered 8-27 GB PCs) is not
+        # carried on this branch, and <8 GB of RAM returns None.
+        self.assertIsNone(s.recommend(hardware(12.0, 8.0))["family"])
+        self.assertIsNone(s.recommend(hardware(16.0, 11.0))["family"])
         self.assertIsNone(s.recommend(hardware(4.0, 4.0))["family"])
 
     def test_mcp_table_verdict_counts_vram(self):
@@ -114,11 +115,3 @@ class GyroEngineVersionTest(unittest.TestCase):
         self.assertEqual({k: v["engine_min"] for k, v in gyro.items()}, {"Gyro-S": "0.1.45.1", "Gyro-M": "0.1.45.1"})
         qwen = {x["model"]: x for x in next(f for f in table if f["family"] == "qwen")["sizes"]}
         self.assertIsNone(qwen["Q2_0"]["engine_min"])                # a size with no minimum of its own says so
-
-    def test_the_pack_reader_is_in_the_source_this_minimum_describes(self):
-        text = (ROOT.parent / "engine" / "src" / "kernels" / "cpu" / "expert_layout.cpp").read_text(encoding="utf-8")
-        self.assertIn("native_experts.txt v5 declares Hadamard-folded experts", text)
-
-
-if __name__ == "__main__":
-    unittest.main()

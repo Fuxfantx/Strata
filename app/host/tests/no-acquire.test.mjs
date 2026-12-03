@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { createServer } from 'node:net';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { AcquisitionRefused, forbidden, require as requireAcquisition } from '../server/acquisition.mjs';
-import { createConnectorInstaller } from '../server/cloudflared-install.mjs';
+import { createConnectorInstaller, connectorAsset } from '../server/cloudflared-install.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const spy = pathToFileURL(fileURLToPath(new URL('./helpers/acquire-spy.mjs', import.meta.url))).href;
@@ -103,7 +103,10 @@ test('the packaged host serves, and every download/install route is refused with
   assert.deepEqual(attempts, [], 'nothing tried to reach the internet or run an installer');
 });
 
-test('the spy is live: without the switch the same routes DO attempt to download (and are blocked)', { timeout: 60000 }, async () => {
+test('the spy is live: without the switch the same routes DO attempt to download (and are blocked)', { timeout: 60000 }, async (t) => {
+  let canFetch = true;
+  try { connectorAsset(process.platform, process.arch); } catch { canFetch = false; }
+  if (!canFetch) return t.skip('automatic connector setup is not available for this platform and processor');
   const { attempts } = await runHost({ env: { STRATA_PACKAGED: '', STRATA_NO_ACQUIRE: '' }, calls: async call => { await call('/api/serving/tunnel', 'POST', { action: 'prepare' }); } });
   assert.ok(attempts.some(a => a.kind === 'fetch' && /api\.github\.com\/repos\/cloudflare\/cloudflared/.test(a.detail)), JSON.stringify(attempts));
   assert.ok(!attempts.some(a => /ggml-org\/llama\.cpp/.test(a.detail ?? '')), 'nothing asks for a llama.cpp build');

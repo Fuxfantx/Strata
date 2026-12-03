@@ -1,0 +1,63 @@
+#version 450
+
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_KHR_memory_scope_semantics : enable
+
+// DSA sparse prefill: the dense top-k mask rebuilt over the union rows of the gathered key set.
+//
+// One workgroup per query.  The column starts at -inf and every pick writes the mask value of its cell at the union row
+// of that cell.  That value is the one ggml_top_k_mask() leaves at the picked cell of the dense mask, so a union that
+// holds every cell produces the dense mask bit for bit.
+//
+// The op only moves bits, so f16 needs no float16 arithmetic and -inf is passed as its bits.
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+#if defined(PARAM_BLOCK_ENABLED)
+#define PARAM_BLOCK_BINDING 12
+layout (binding = PARAM_BLOCK_BINDING, std430) readonly buffer parameter
+#else
+layout (push_constant) uniform parameter
+#endif
+{
+    uint n_kv;      // cells of the dense mask
+    uint n_top;     // picks per query
+    uint n_union;   // rows of the gathered key set
+    uint ninf;      // bits of -inf
+    uint nb_mask;   // mask row stride, in elements
+    uint k_offset;  // top_k, in elements
+    uint r_offset;  // rank, in elements
+    uint m_offset;  // mask, in elements
+    uint d_offset;  // dst, in elements
+} p;
+
+layout(binding = 0, std430) readonly buffer M { MASK_TYPE data_m[]; };
+layout(binding = 1, std430) readonly buffer K { int data_k[]; };
+layout(binding = 2, std430) readonly buffer R { int data_r[]; };
+layout(binding = 3, std430) coherent buffer D { MASK_TYPE data_d[]; };
+
+void main() {
+    const uint tid = gl_LocalInvocationIndex;
+    const uint t = gl_WorkGroupID.x;
+
+    const uint m_row = p.m_offset + t * p.nb_mask;
+    const uint k_row = p.k_offset + t * p.n_top;
+    const uint d_row = p.d_offset + t * p.n_union;
+
+    for (uint i = tid; i < p.n_union; i += 256u) {
+        data_d[d_row + i] = MASK_TYPE(p.ninf);
+    }
+    controlBarrier(gl_ScopeWorkgroup, gl_ScopeWorkgroup, gl_StorageSemanticsBuffer, gl_SemanticsAcquireRelease);
+
+    for (uint i = tid; i < p.n_top; i += 256u) {
+        const int c = data_k[k_row + i];
+        if (c < 0 || uint(c) >= p.n_kv) {
+            continue;
+        }
+        const int r = data_r[p.r_offset + uint(c)];
+        if (r < 0 || uint(r) >= p.n_union) {
+            continue;
+        }
+        data_d[d_row + uint(r)] = data_m[m_row + uint(c)];
+    }
+}

@@ -1,9 +1,11 @@
-/** #6778 / #6621: which model names a client sends are Strata's own catalog ids. The same rule as `strata serve` (terminal/serve/server.py check_model):
+/** #6778 / #6621: which model names a client sends are Strata's own catalog ids. The same rule as `strata serve` (terminal/serve/server.py check_model),
+ *  plus this branch's `hy4` family (a pack the person imported, ids `hy4-…`), `edge0` (a directory pack, ids `edge0-…`) and `bonsai` (Ternary Bonsai,
+ *  ids `bonsai-…` and the config's `ternary-bonsai-…` name).
  *  a request that names one of these but not the loaded model gets a clear "not loaded" answer, while a placeholder another app sends ("gpt-4o", "claude-5-5-sonnet") is still
- *  served by the one loaded model (#5312). */
-const PREFIXES = ['inkling-2-mini', 'hy4-flash', 'qwen3.8-flash-next', 'qwen3.6-', 'qwen3.5-', 'ornith-1.5-'];
-const SIZE_NAME = /^(?:(?:ud-)?i?q\d_[0-9a-z_]+(?:-v\d+)?|sq-\d+|gyro-[a-z])$/;
-const FAMILY_PREFIX = /^(?:qwen3\.8-flash-next|qwen3\.6-35b-a3b|ornith-1\.5-35b-a3b|hy4-flash|inkling-2-mini)-/;
+ *  served by the one loaded model (#5312). Only the families this branch carries are named: a Qwen3.5 name or an upstream Hy4-Flash size ("sq-64") belongs to no model here. */
+const PREFIXES = ['qwen3.8-flash-next', 'qwen3.6-', 'qwen36-', 'ornith-1.5-', 'hy4-', 'edge0-', 'ternary-bonsai-', 'bonsai-'];
+const SIZE_NAME = /^(?:(?:ud-)?i?q\d_[0-9a-z_]+(?:-v\d+)?|ptq\d_[0-9a-z_]+|gyro-[a-z])$/;
+const FAMILY_PREFIX = /^(?:qwen3\.8-flash-next|qwen3\.6-35b-a3b|qwen36|ornith-1\.5-35b-a3b|hy4|edge0|ternary-bonsai|bonsai)-/;
 
 export const looksLikeStrataModelId = name => {
   if (typeof name !== 'string') return false;

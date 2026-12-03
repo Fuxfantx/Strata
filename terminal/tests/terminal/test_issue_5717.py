@@ -129,7 +129,7 @@ class Issue5717StaleToolkitCache(unittest.TestCase):
         (self.bdir / "CMakeCache.txt").write_text("CMAKE_GENERATOR:INTERNAL=Ninja\nSTRATA_ENABLE_CUDA:BOOL=OFF\n",
                                                   encoding="utf-8")
         self.runs.clear()
-        setup.cmake_build(self.base, self.bdir, "strata-vision", ["-DSTRATA_VISION_CUDA=OFF"], None, "x.bat")
+        setup.cmake_build(self.base, self.bdir, "strata", ["-DCMAKE_BUILD_TYPE=Release"], None, "x.bat")
         self.assertFalse([a for a in self.runs[0] if a.startswith("-U")], self.runs[0])
 
 

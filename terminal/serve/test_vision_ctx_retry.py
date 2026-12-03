@@ -21,7 +21,7 @@ DIED = "the vision encoder did not start (killed by signal 6)"
 
 
 def rule(text=CTX, retries_done=0, next_start_s=0.0, **kw):
-    args = dict(linux=True, arm=True, hip=False)
+    args = dict(linux=True, arm=True)
     args.update(kw)
     return VR.retry_gpu_start(text=text, retries_done=retries_done, next_start_s=next_start_s, **args)
 
@@ -48,7 +48,6 @@ class Rule(unittest.TestCase):
     def test_other_platforms_never_retry(self):
         self.assertFalse(rule(linux=False))           # Windows, Mac
         self.assertFalse(rule(arm=False))             # a PC with a card of its own
-        self.assertFalse(rule(hip=True))              # the AMD reader
 
     def test_other_errors_never_retry(self):
         for text in (ALLOC,                                               # a card another program filled: no retry helps (reader_room reports it)
@@ -209,8 +208,7 @@ class Spawn(unittest.TestCase):
 
     def test_other_systems_are_not_retried(self):
         err = RuntimeError("the vision encoder did not start")
-        for kw in ({"system": "win32"}, {"system": "darwin"}, {"machine": "x86_64"}, {"machine": "AMD64"},
-                   {"args": ("/engine/strata-vision-hip", "--gpu")}):
+        for kw in ({"system": "win32"}, {"system": "darwin"}, {"machine": "x86_64"}, {"machine": "AMD64"}):
             with self.subTest(kw=kw):
                 clock, calls, res = self.run_start([err], **kw)
                 self.assertEqual((len(calls), clock.sleeps), (1, []))

@@ -1,0 +1,177 @@
+#version 450
+
+#extension GL_EXT_control_flow_attributes : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+
+// Hy4c routed-expert decode matvec, several output rows per workgroup.  The one-row kernel gives a workgroup one
+// (output row, id slot, token) with K split over 64 lanes, so only 12 lanes carry weights for the VQ types and every
+// row re-reads the activation and the codebook.  Here a workgroup owns 10 rows of one (slot, token) in two passes of
+// five: the 12 lane roles of a row (3 blocks x 4 code runs) tile the 64 lanes five times, so one lane decodes one
+// 512-weight block of its own row and lanes 60..63 stay idle.  Five rows therefore cost the one-row kernel's wave
+// instructions once, not five times, and the codebook is staged once per ten rows.
+//
+// The per-lane arithmetic is the one-row kernel's, field for field: same word-aligned 32-code run, same code order,
+// same activation vector and same fma chain, and the 512-weight scale is one fma per block.  The reduction reproduces
+// the one-row kernel's 64-lane subgroupAdd exactly: a lane's row partial is shuffled into the lane the one-row kernel
+// would have used for it (block b, code run j -> lane 4b+j, zero elsewhere) and one subgroupAdd runs per row, so the
+// floating-point association and the driver's reduction tree are the same.  The activation is read through L1 exactly
+// as before - no activation staging, so occupancy is unchanged.  Only the VQ layouts pack rows; the CSQ layouts keep
+// the one-row kernel (their 48-lane row already fills most of a workgroup and measured slower in this form).
+#if !defined(PARAM_BLOCK_ENABLED)
+#error "mul_mat_vec_hy4c_id_rows.comp must be built with PARAM_BLOCK_ENABLED"
+#endif
+
+#if defined(VQ4_128)
+#define CODE_BITS 7u
+#define CB_OFFSET 12u
+#define BLOCK_WORDS 28u
+#define CB_N 128u
+#elif defined(VQ4_64)
+#define CODE_BITS 6u
+#define CB_OFFSET 524u
+#define BLOCK_WORDS 24u
+#define CB_N 64u
+#else
+#error "mul_mat_vec_hy4c_id_rows: only the VQ layouts are built"
+#endif
+
+#define CODE_MASK ((1u << CODE_BITS) - 1u)
+
+// Same lane/block split as the one-row kernel: 32 codes per lane and 4 lanes per VQ block (one code is a vec4).
+#define CODES_PER_LANE 32u
+#define LANES_PER_BLOCK 4u
+#define WORDS_PER_LANE (BLOCK_WORDS / LANES_PER_BLOCK)
+#define ROW_LANES (3u * LANES_PER_BLOCK)   // 3 blocks of a row fill 12 lanes
+#define ROWS_PER_PASS 5u                   // five rows fill 60 of the 64 lanes
+#define PASSES 2u
+#define ROWS_PER_GROUP (PASSES * ROWS_PER_PASS)
+
+layout(local_size_x_id = 0, local_size_y = 1, local_size_z = 1) in;
+
+// vk_mat_vec_hy4c_id_push_constants, field for field.
+#define PARAM_BLOCK_BINDING 12
+layout (binding = PARAM_BLOCK_BINDING, std430) readonly buffer parameter
+{
+    uint ncols;
+    uint nrows;
+    uint batch_stride_a;
+    uint batch_stride_b;
+    uint batch_stride_d;
+    uint nei0;
+    uint nbi1;
+    uint ne11;
+    uint ne11mp;
+    uint ne11L;
+    uint n_experts;
+    uint num_tokens;
+    uint row_base;
+} p;
+
+layout(binding = 0) readonly buffer A { uint acodes[]; };
+layout(binding = 1) readonly buffer S { float ascale[]; };
+layout(binding = 2) readonly buffer C { vec4 codebook[]; };
+layout(binding = 3) readonly buffer B { vec4 bf32[]; };
+layout(binding = 4) writeonly buffer D { float outv[]; };
+layout(binding = 5) readonly buffer I { int data_ids[]; };
+
+shared vec4 s_cb[CB_N];
+
+// `wv` is the lane's run of code words, plus one zero word: a code that starts in the last word never needs it, but
+// the index stays a constant expression and the array stays in registers.
+#define CODE_WORD(t)  (((t) * CODE_BITS) >> 5u)
+#define CODE_SHIFT(t) (((t) * CODE_BITS) & 31u)
+#define CODE_AT(t)                                                                                        \
+    (((wv[CODE_WORD(t)] >> CODE_SHIFT(t)) |                                                               \
+      (CODE_SHIFT(t) == 0u ? 0u : (wv[CODE_WORD(t) + 1u] << (32u - CODE_SHIFT(t))))) & CODE_MASK)
+
+// The activation row of a (slot, token): slots cycle through ne11 rows (1 for gate/up, one per slot for down).
+#define ACT_ROW()                                                                                         \
+    uint e0msbs, e0lsbs;                                                                                  \
+    umulExtended(slot, p.ne11mp, e0msbs, e0lsbs);                                                         \
+    const uint row_in_act = slot - (((e0msbs + slot) >> p.ne11L) * p.ne11);                               \
+    const uint b_row = row_in_act * p.ncols + tok * p.batch_stride_b
+
+void main() {
+    const uint slot = gl_WorkGroupID.y;
+    const uint tok  = gl_WorkGroupID.z;
+    const uint row0 = gl_WorkGroupID.x * ROWS_PER_GROUP + p.row_base;
+    // Every bounds test is uniform for the workgroup, so an early return cannot skip a barrier.
+    if (slot >= p.nei0 || tok >= p.num_tokens || row0 >= p.nrows) {
+        return;
+    }
+
+    const uint tid = gl_LocalInvocationID.x;
+
+    // The id is uniform for the workgroup.  Read it before the codebook stage: a slot this stack does not own then
+    // costs one load and the zero stores instead of a shared-memory fill and a barrier.
+    const int expert_i = data_ids[slot + tok * p.nbi1];
+    const bool skip = expert_i < 0 || expert_i >= int(p.n_experts);
+    if (skip) {
+        if (tid < ROWS_PER_GROUP) {
+            const uint row = row0 + tid;
+            if (row < p.nrows) {
+                outv[tok * p.batch_stride_d + slot * p.nrows + row] = 0.0f;
+            }
+        }
+        return;
+    }
+    const uint expert = uint(expert_i);
+
+    // The codebook is small (1 KB of vec4 for VQ4_128, 256 B for VQ4_64) and read once per workgroup, not once per
+    // weight.  Every invocation reaches the barrier, so the load can be strided by the workgroup width.
+    for (uint i = tid; i < CB_N; i += gl_WorkGroupSize.x) {
+        s_cb[i] = codebook[CB_OFFSET / 4u + i];
+    }
+    barrier();
+
+    const uint nb = p.ncols / 512u;   // 512-weight blocks in a row (Hy4c's block size)
+    ACT_ROW();
+
+    // One lane owns one (row, 512-weight block, 32-code run).  The 12 roles of a row are contiguous, so the five rows
+    // of a pass fill lanes 0..59 and lanes 60..63 stay idle.  `valid` is per lane but contains no subgroup operation.
+    const uint lrow = tid / ROW_LANES;
+    const uint role = tid % ROW_LANES;
+    const uint blk = role / LANES_PER_BLOCK;
+    const uint lane_in = role % LANES_PER_BLOCK;
+    const bool lane_ok = tid < ROWS_PER_PASS * ROW_LANES && blk < nb;
+
+    [[unroll]] for (uint pass = 0; pass < PASSES; ++pass) {
+        const uint row = row0 + pass * ROWS_PER_PASS + lrow;
+        float acc = 0.0f;
+        if (lane_ok && row < p.nrows) {
+            const uint a_row = expert * (p.batch_stride_a / 512u) * BLOCK_WORDS + row * (nb * BLOCK_WORDS);
+            const uint s_row = (expert * p.nrows + row) * nb;
+            const uint wbase = a_row + blk * BLOCK_WORDS + lane_in * WORDS_PER_LANE;
+            uint wv[WORDS_PER_LANE + 1u];
+            [[unroll]] for (uint i = 0; i < WORDS_PER_LANE; ++i) {
+                wv[i] = acodes[wbase + i];
+            }
+            wv[WORDS_PER_LANE] = 0u;
+            const uint e0 = blk * 512u + lane_in * 32u * 4u;
+            float s = 0.0f;
+            [[unroll]] for (uint t = 0; t < CODES_PER_LANE; ++t) {
+                s += dot(s_cb[CODE_AT(t)], bf32[((b_row + e0) >> 2u) + t]);
+            }
+            // The 512 weights share one scale: one fma per block, exactly as the one-row kernel accumulates a lane's
+            // block.
+            acc = fma(s, ascale[s_row + blk], 0.0f);
+        }
+
+        // One subgroupAdd per row: row r's lane values are moved to the one-row kernel's lanes 0..11 (block b, code
+        // run j -> lane 4b+j, the idle and inactive lanes zero) and reduced by the same 64-lane tree.
+        const uint row_pass = row0 + pass * ROWS_PER_PASS;
+        [[unroll]] for (uint r = 0; r < ROWS_PER_PASS; ++r) {
+            if (row_pass + r < p.nrows) {
+                const uint src = min(r * ROW_LANES + tid, gl_WorkGroupSize.x - 1u);
+                float v = subgroupShuffle(acc, src);
+                v = tid < ROW_LANES ? v : 0.0f;
+                v = subgroupAdd(v);
+                if (tid == r) {
+                    outv[tok * p.batch_stride_d + slot * p.nrows + row_pass + r] = v;
+                }
+            }
+        }
+    }
+}

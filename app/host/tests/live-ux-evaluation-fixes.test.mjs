@@ -60,7 +60,7 @@ test('pruneSupersededToolImages keeps only the latest tool screenshot while pres
     { role: 'tool', tool_call_id: 'c3', content: [{ type: 'text', text: 'audit ok' }, shot3] },
   ];
 
-  const shaped = shapeBody({ model: 'inkling-2-mini', tools: [{ type: 'function' }], messages: multi }, { nativeAgent: true });
+  const shaped = shapeBody({ model: 'qwen3.6-35b-a3b', tools: [{ type: 'function' }], messages: multi }, { nativeAgent: true });
   // Genuine user photo on turn start is preserved
   assert.deepEqual(shaped.messages[1].content[1], userPhoto);
   // Earlier tool screenshots (shot1, shot2) are replaced with concise placeholders
@@ -177,4 +177,3 @@ test('Tasks Board and Schedule use info hover popovers without model banner, sea
   assert.match(fixesCss, /\.composer-mode-icon \{[^}]*background: transparent; border: 0;/);
   assert.match(fixesCss, /transition: transform 700ms cubic-bezier\(0\.22, 1, 0\.36, 1\)/);
 });
-

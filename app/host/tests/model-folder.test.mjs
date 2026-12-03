@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join, parse } from 'node:path';
 import { alignModels, dataFolderFromPick, isDriveRoot, libraryFolderFromPick, makeFolder, rememberDataFolder, syncDataFolder, readDataFolder, terminalSettingsFile } from '../server/model-folder.mjs';
 import { nativeFixture } from './helpers/native-fixture.mjs';
+import { mapVirtualDrive } from './helpers/virtual-drive.mjs';
 
 const scratch = t => { const dir = realpathSync(mkdtempSync(join(tmpdir(), 'strata-folder-'))); t.after(() => rmSync(dir, { recursive: true, force: true })); return dir; };
 
@@ -66,18 +67,32 @@ test('choosing a folder that is gone or cannot be written says so in words', asy
   assert.throws(() => f.control.setDownloadDirectory(join(f.repo, 'setup.py')), /Choose a folder, not a file\./);
 });
 
+test('a temporary drive letter is used only when it really maps; otherwise the case says why it cannot run', () => {
+  const missing = mapVirtualDrive(tmpdir(), { command: 'strata-no-such-subst-command' });
+  assert.equal(missing.ok, false);
+  assert.match(missing.reason, /cannot map a temporary drive letter/);
+  assert.equal(mapVirtualDrive(tmpdir(), { platform: 'linux' }).reason, 'a temporary drive letter is a Windows concept');
+  // The shape this session's sandbox gives back (0xFFFFFFFF): one answer is enough; did not retry every letter.
+  const calls = [];
+  const denied = mapVirtualDrive(tmpdir(), { run: (_command, args) => { calls.push(args); throw Object.assign(new Error('Command failed: subst'), { status: 0xFFFFFFFF }); } });
+  assert.equal(denied.ok, false);
+  if (calls.length) {
+    assert.equal(calls.length, 1, 'a refused mapping API is asked once, not once per letter');
+    assert.match(denied.reason, /4294967295/);
+  }
+});
+
 test('Windows: a drive picked as D:\\ becomes D:\\Strata, and the person is not asked for a different folder', { skip: process.platform !== 'win32' && 'drive-letter paths: Windows only' }, async t => {
   const dir = scratch(t);
-  const letter = 'QRSTUVWXYZ'.split('').find(l => !existsSync(`${l}:\\`));
-  assert.ok(letter, 'a free drive letter');
-  execFileSync('subst', [`${letter}:`, dir]);
-  t.after(() => { try { execFileSync('subst', [`${letter}:`, '/D']); } catch { /* gone */ } });
+  const drive = mapVirtualDrive(dir);
+  if (!drive.ok) return t.skip(drive.reason);
+  t.after(drive.release);
   const f = nativeFixture();
   t.after(() => f.cleanup());
   await f.control.refresh();
-  f.control.setDownloadDirectory(`${letter}:\\`);
+  f.control.setDownloadDirectory(drive.root);
   const shown = f.control.state().downloadDirectory;
-  assert.equal(shown.toLowerCase(), `${letter}:\\Strata`.toLowerCase());
+  assert.equal(shown.toLowerCase(), `${drive.root}Strata`.toLowerCase());
   assert.equal(existsSync(join(dir, 'Strata')), true);
   assert.equal(readdirNames(dir).includes('Strata'), true);
 });
@@ -86,15 +101,14 @@ function readdirNames(dir) { return execFileSync('cmd', ['/c', 'dir', '/b', dir]
 
 test('Windows: the model library on a whole drive goes to X:\\Strata\\Models', { skip: process.platform !== 'win32' && 'drive-letter paths: Windows only' }, t => {
   const dir = scratch(t), home = scratch(t);
-  const letter = 'QRSTUVWXYZ'.split('').find(l => !existsSync(`${l}:\\`));
-  execFileSync('subst', [`${letter}:`, dir]);
-  t.after(() => { try { execFileSync('subst', [`${letter}:`, '/D']); } catch { /* gone */ } });
+  const drive = mapVirtualDrive(dir);
+  if (!drive.ok) return t.skip(drive.reason);
+  t.after(drive.release);
   const cwd = fileURLToPath(new URL('..', import.meta.url));
-  const drive = `${letter}:\\`;
-  const run = spawnSync(process.execPath, ['--input-type=module', '-e', `const store=await import('./server/store.mjs');console.log(store.validateModelsDirectory(${JSON.stringify(drive)}));`],
+  const run = spawnSync(process.execPath, ['--input-type=module', '-e', `const store=await import('./server/store.mjs');console.log(store.validateModelsDirectory(${JSON.stringify(drive.root)}));`],
     { cwd, env: { ...process.env, STRATA_HOME: home, STRATA_MODELS_DIR: join(home, 'models') }, encoding: 'utf8' });
   assert.equal(run.status, 0, run.stderr);
-  assert.equal(run.stdout.trim().toLowerCase(), `${drive}Strata\\Models`.toLowerCase());
+  assert.equal(run.stdout.trim().toLowerCase(), `${drive.root}Strata\\Models`.toLowerCase());
   assert.equal(existsSync(join(dir, 'Strata', 'Models')), true);
 });
 

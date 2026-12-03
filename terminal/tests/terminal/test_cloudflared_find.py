@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import os
 import stat
-import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -142,6 +141,16 @@ class OtherTunnels(unittest.TestCase):
     def test_a_missing_ps_is_never_a_block(self):
         with mock.patch.object(access, "WINDOWS", False), mock.patch.object(access.subprocess, "run", side_effect=FileNotFoundError):
             self.assertEqual(access.cloudflared_procs(), [])
+
+    def test_a_damaged_tunnel_state_file_is_no_tunnel_and_never_a_crash(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp) / "demo.tunnel.json"
+            state.write_text('{"pid": "not-a-pid", "token": "t"}', encoding="utf-8")
+            with mock.patch.object(access, "_tunnel_state", return_value=state):
+                self.assertIsNone(access.tunnel_info("demo"))
+            state.write_text("[1, 2]", encoding="utf-8")
+            with mock.patch.object(access, "_tunnel_state", return_value=state):
+                self.assertIsNone(access.tunnel_info("demo"))
 
 
 if __name__ == "__main__":

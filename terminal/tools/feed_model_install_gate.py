@@ -164,8 +164,8 @@ def sha256_of(path: Path) -> str:
 
 
 def make_synthetic(out: Path, shape: dict, tokenizer_from: str | None) -> None:
-    cmd = [sys.executable, "-I", str(ROOT / "tools" / "q4geo_synth.py"), "--shape", "q4_lite", "--layers", str(shape["layers"]), "--recipe", "ud-q4k",
-           "--exact-bf16", "--small-ple", "--out", str(out)]
+    cmd = [sys.executable, str(ROOT / "tools" / "q4geo_synth.py"), "--shape", "q4_lite", "--layers", str(shape["layers"]), "--recipe", "ud-q4k",
+           "--exact-bf16", "--out", str(out)]
     if shape["vocab"] and not tokenizer_from:
         cmd += ["--vocab", str(shape["vocab"])]
     if shape["set"]:

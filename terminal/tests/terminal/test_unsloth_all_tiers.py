@@ -172,23 +172,6 @@ class UnifiedMemoryTiers(unittest.TestCase):
             else:
                 self.assertEqual(plan["expert_cache_mode"], "spark_mmap_resident")
 
-    def test_mac_metal_16_to_128gb_all_primary_quants(self):
-        for unified in (16.0, 24.0, 32.0, 48.0, 64.0, 128.0):
-            for model in PRIMARY_QUANTS:
-                plan = G.unsloth_tier_plan(model, vram_gb=0.0, ram_gb=unified, ctx=32768,
-                                           backend="metal", uma=True, gpu_name="Apple M4 Max")
-                self.assertEqual(plan["tier"], f"mac_metal_{int(unified)}gb")
-                self.assertTrue(plan["runnable"])
-                self.assertEqual(plan["backend"], "metal")
-                self.assertEqual(plan["kv"], "int8")
-                self.assertIsNone(plan["kv_resident"])
-                if unified <= 64.0 and model in ("UD-Q4_K_XL", "Q8_0"):
-                    self.assertEqual(plan["expert_cache_mode"], "metal_stream")
-                    self.assertIn("--mmap-experts", plan["flags"])
-                if unified == 128.0 and model in ("UD-Q4_K_XL", "UD-IQ4_XS", "UD-IQ3_XXS"):
-                    self.assertEqual(plan["expert_cache_mode"], "metal_resident")
-                    self.assertTrue(plan["mtp"])
-
     def test_strix_halo_64gb_and_128gb_all_primary_quants(self):
         for total_ram in (64.0, 128.0):
             for model in PRIMARY_QUANTS:

@@ -4,7 +4,6 @@ numbers are checked as constants. The slow real-time trickle test (bytes every 2
 STRATA_SLOW_NET_TESTS=1."""
 import http.server
 import os
-import re
 import socket
 import socketserver
 import threading

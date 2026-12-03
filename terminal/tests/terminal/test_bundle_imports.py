@@ -58,7 +58,7 @@ class BundleImports(unittest.TestCase):
         here = self.root / "third_party" / "strata-gguf-py"
         for rel in ("gguf/__init__.py", "gguf/quants.py", "converter/convert_hf_to_gguf.py", "converter/conversion/qwen4exp.py", "LICENSE", "UPSTREAM.md"):
             self.assertTrue((here / rel).is_file(), rel)
-            self.assertEqual((here / rel).read_bytes(), (ROOT.parent / "engine" / "third_party" / "strata-gguf-py" / rel).read_bytes(), rel)
+            self.assertEqual((here / rel).read_bytes(), (ROOT.parent / "third_party" / "strata-gguf-py" / rel).read_bytes(), rel)
         self.assertIn("third_party/strata-gguf-py/", self.installer["files"])
         probe = subprocess.run([sys.executable, "-I", "-c", f"import sys; sys.path.insert(0, {str(self.root / 'tools')!r}); import _paths; print(_paths.gguf_py())"],
                                capture_output=True, text=True, timeout=60, env={k: v for k, v in os.environ.items() if k != "STRATA_GGUF_PY"})
@@ -85,6 +85,13 @@ class BundleImports(unittest.TestCase):
             self.assertEqual(missing, [], f"tools/{module}.py imports tools/ modules the bundle does not carry")
 
     def test_setup_py_and_each_of_its_tools_import_with_tools_limited_to_the_bundle(self):
+        import site
+        try:
+            import regex
+        except ImportError:
+            regex = None
+        if regex is not None and Path(regex.__file__).is_relative_to(Path(site.getusersitepackages())):
+            self.skipTest("regex lives only in the user site-packages, which this probe hides (PYTHONNOUSERSITE=1)")
         modules = sorted(set(pt.setup_tool_imports(self.root)) | set(pt.INSTALLER_TOOLS))
         probe = subprocess.run([sys.executable, "-I", "-c", f"import sys; sys.path.insert(0, {str(self.root / 'tools')!r}); import _paths; _paths.gguf_py()"],
                                capture_output=True, text=True, timeout=60, env={**os.environ, "STRATA_CONTROL_INSTALL": "1"})

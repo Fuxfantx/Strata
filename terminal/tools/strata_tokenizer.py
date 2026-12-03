@@ -3,7 +3,7 @@
 WHY THIS EXISTS AND WHERE IT SITS.  The GGUF carries the whole tokenizer in metadata: `tokenizer.ggml.model`
 = `gpt2`, 248,320 `tokens`, 247,587 `merges`, `token_type`, `pre` = `qwen35`, and a Jinja `chat_template`.
 None of that needs the 35 GB of weights, so it is extracted into the pack's `tokenizer/` directory
-(docs/pack-format.md §6) and this module is what reads it back.  A C++ port follows and is tested against
+(the pack format, §6) and this module is what reads it back.  A C++ port follows and is tested against
 this one.
 
 THE DECISIVE PROPERTY IS THE ROUND TRIP.  Byte-level BPE maps each BYTE to a printable unicode character so
@@ -60,7 +60,6 @@ UNICODE_TO_BYTE = {v: k for k, v in BYTE_TO_UNICODE.items()}
 # Writing the QWEN3 pattern for `qwen35` looks right, round-trips perfectly, and is wrong: a combining mark
 # is `\p{M}`, so without it the mark gets swallowed into the following punctuation run and a token like `_j`
 # never forms.  It cost 3 strings out of 1875 and only `tokenize_oracle_check` could see it.
-
 QWEN35_PATTERN = (
     r"(?:'[sS]|'[tT]|'[rR][eE]|'[vV][eE]|'[mM]|'[lL][lL]|'[dD])"
     r"|[^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+"
@@ -72,14 +71,11 @@ QWEN35_PATTERN = (
 )
 
 
-# The `deepseek-v3` pre-tokenizer (DeepSeek-V3 / V4.1; llama.cpp LLAMA_VOCAB_PRE_TYPE_DEEPSEEK3_LLM, the same regex list as
-# JoyAI and Hunyuan-dense).  UNLIKE the single-pattern families it is a SEQUENCE: each pattern splits the pieces the
+# The `deepseek-v3` pre-tokenizer (DeepSeek-V3 / V4.1, and Hy4-Flash's `hy_v4`: llama.cpp groups
+# LLAMA_VOCAB_PRE_TYPE_HY_V4 with LLAMA_VOCAB_PRE_TYPE_DEEPSEEK3_LLM, and both use the same regex list as JoyAI and
+# Hunyuan-dense).  UNLIKE the single-pattern families it is a SEQUENCE: each pattern splits the pieces the
 # one before it left (a span a pattern does not match stays a piece of its own), so digits (runs of 1..3) and CJK
 # runs are cut out before the general word / punctuation / whitespace pattern sees the rest.
-# Hy4-Flash (GGUF tokenizer.ggml.pre "hy_v4") splits like the deepseek3 sequence; no other name is added here (a model whose pre-tokenizer
-# is another type is still refused with its name).
-DEEPSEEK3_PRES = ("hy_v4",)
-
 DEEPSEEK3_PATTERNS = (
     r"\p{N}{1,3}",
     "[一-龥぀-ゟ゠-ヿ]+",
@@ -88,7 +84,9 @@ DEEPSEEK3_PATTERNS = (
 )
 
 
-# Inkling-2-Mini pre-tokenizer: o200k regex before byte-level BPE with ignore_merges.
+# The o200k pre-tokenizer (GPT-4o), before byte-level BPE with ignore_merges.  It was first needed for
+# Inkling-2-Mini, which this branch does not carry; the rule stays because the tokenizer reads any GGUF and this is
+# generic vocabulary support, not an Inkling code path.
 O200K_PATTERN = (
     r"[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+(?i:'s|'t|'re|'ve|'m|'ll|'d)?"
     r"|[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*(?i:'s|'t|'re|'ve|'m|'ll|'d)?"
@@ -150,7 +148,9 @@ def pre_tokenizer_kind(pre) -> str | None:
         return "qwen35"
     if p == "qwen2":
         return "qwen2"
-    if p.startswith("deepseek") or p in DEEPSEEK3_PRES:
+    # hy_v4 (Hy4-Flash) names the same regex list as deepseek-v3 in llama-vocab.cpp (LLAMA_VOCAB_PRE_TYPE_HY_V4 is
+    # grouped with DEEPSEEK3_LLM, JoyAI and Hunyuan-dense), so the transcribed deepseek3 rule is its rule too.
+    if p.startswith("deepseek") or p == "hy_v4":
         return "deepseek3"
     if p in O200K_PRES:
         return "o200k"
@@ -170,14 +170,6 @@ class Tokenizer:
                                       "running it with the wrong rule would change what it reads." % (pre,))
         self.token_types = token_types
         self.special_ids = special_ids or {}
-        if pre == "hy_v4":
-            # Hy4-Flash packs and GGUF metadata keep fully qualified token-id keys; both entry points present the same EOS/BOS contract
-            # to the server (scoped to this family: every other model keeps the dict it was given).
-            self.special_ids = dict(self.special_ids)
-            for name in ("bos", "eos", "padding"):
-                value = self.special_ids.get(f"tokenizer.ggml.{name}_token_id")
-                if value is not None:
-                    self.special_ids.setdefault(name, int(value))
         self.ids = {t: i for i, t in enumerate(tokens)}
         if len(self.ids) != len(tokens):
             raise ValueError("vocabulary has duplicate tokens: %d entries, %d unique"
@@ -208,12 +200,10 @@ class Tokenizer:
         elif pre_tokenizer_kind(pre) == "qwen2":
             self._re = regex.compile(QWEN2_PATTERN)
             self._split = self._re.findall
-        elif pre_tokenizer_kind(pre) == "inkling2":
-            self._re = regex.compile(O200K_PATTERN)
-            self._split = self._re.findall
         else:
             self._re = regex.compile(QWEN35_PATTERN)
             self._split = self._re.findall
+
         # The literals matched directly instead of being run through BPE.  GGUF token types: 3 = CONTROL,
         # 4 = USER_DEFINED.  The two classes behave DIFFERENTLY and llama.cpp's own tokenizer settled which:
         #
@@ -614,7 +604,7 @@ def extract(gguf_path, out_dir) -> dict:
         # The pattern is SHIPPED, not recomputed by the reader: it is transcribed from llama.cpp for the
         # declared `pre` type, and a C++ port that re-derived it would be free to get `\p{M}` wrong again.
         "pre_pattern": O200K_PATTERN if is_o200k else QWEN35_PATTERN,
-        "pre_pattern_source": "o200k / Inkling-2-Mini pre_tokenizer" if is_o200k else ".ref/llama.cpp src/llama-vocab.cpp L396 (LLAMA_VOCAB_PRE_TYPE_QWEN35)",
+        "pre_pattern_source": "o200k (GPT-4o) pre_tokenizer" if is_o200k else ".ref/llama.cpp src/llama-vocab.cpp L396 (LLAMA_VOCAB_PRE_TYPE_QWEN35)",
     }
     (out / "vocab.json").write_text(json.dumps(tk.ids, ensure_ascii=False), encoding="utf-8")
     (out / "merges.txt").write_text("\n".join("%s %s" % k for k, _ in
@@ -627,35 +617,6 @@ def extract(gguf_path, out_dir) -> dict:
     tpl = GGUFFile(pathlib.Path(gguf_path)).metadata.get("tokenizer.chat_template")
     if tpl:
         (out / "chat_template.jinja").write_text(tpl, encoding="utf-8", newline="\n")
-    return cfg
-
-
-def extract_hf(model_dir, out_dir, pre: str = "gpt-4o", special_ids: dict[str, int] | None = None) -> dict:
-    """extract() for a model shipped as official HF files (tokenizer.json + chat_template.jinja), no GGUF."""
-    out = pathlib.Path(out_dir) / "tokenizer"
-    out.mkdir(parents=True, exist_ok=True)
-    src = pathlib.Path(model_dir)
-    tk = Tokenizer.from_hf(src / "tokenizer.json", pre, special_ids or {})
-    is_o200k = pre_tokenizer_kind(pre) == "o200k"
-    cfg = {
-        "model": "gpt2",
-        "pre": tk.pre,
-        "vocab_size": len(tk.tokens),
-        "n_merges": len(tk.ranks),
-        "special_ids": tk.special_ids,
-        "add_bos_token": False,
-        "ignore_merges": bool(getattr(tk, "ignore_merges", False)),
-        "pre_pattern": O200K_PATTERN if is_o200k else QWEN35_PATTERN,
-        "pre_pattern_source": "%s/tokenizer.json pre_tokenizer" % src.name,
-    }
-    (out / "vocab.json").write_text(json.dumps(tk.ids, ensure_ascii=False), encoding="utf-8")
-    (out / "merges.txt").write_text("\n".join("%s %s" % k for k, _ in
-                                              sorted(tk.ranks.items(), key=lambda kv: kv[1])), encoding="utf-8")
-    (out / "token_type.json").write_text(json.dumps(tk.token_types), encoding="utf-8")
-    (out / "tokenizer.json").write_text(json.dumps(cfg, ensure_ascii=False, indent=1), encoding="utf-8")
-    if (src / "chat_template.jinja").exists():
-        (out / "chat_template.jinja").write_text((src / "chat_template.jinja").read_text(encoding="utf-8"),
-                                                 encoding="utf-8", newline="\n")
     return cfg
 
 

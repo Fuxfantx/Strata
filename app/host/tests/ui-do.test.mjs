@@ -1,6 +1,7 @@
 // The 0.2.10 interface changes (branch f-0291-ui): one section per issue. Source-level checks for what only a browser can show are
 // backed by scripts/ui-do-drive.mjs, which drives the built app.
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { build, transform } from 'esbuild';
@@ -80,7 +81,7 @@ import { join } from 'node:path';
 const walk = dir => readdirSync(dir).flatMap(name => { const p = join(dir, name); return statSync(p).isDirectory() ? (name === 'locales' ? [] : walk(p)) : /\.tsx?$/.test(name) ? [p] : []; });
 
 test('#4748 every Copy control goes through one shared behaviour: no bare clipboard call, no copy icon button of its own', () => {
-  const files = walk(new URL('../src', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
+  const files = walk(fileURLToPath(new URL('../src', import.meta.url)));
   const bare = [], own = [];
   for (const file of files) {
     if (/lib[\/]clipboard\.ts$/.test(file)) continue;
@@ -190,13 +191,6 @@ test('#4802 / GUI-FB2 item 3: the progress card shows the step and the numbers o
   assert.match(css, /\.native-progress__stop \{[^}]*border: 0; background: transparent;/);
 });
 
-test('#4802 the elapsed time is counted from the job start and never goes below zero', async () => {
-  const hook = src('lib/use-elapsed.ts');
-  assert.match(hook, /Math\.max\(0, now - start\)/);
-  assert.match(hook, /setInterval\(\(\) => setNow\(Date\.now\(\)\), 1000\)/);
-  assert.match(hook, /return \(\) => clearInterval\(timer\)/);
-});
-
 test('#4802 the progress card has no new sentence of its own: Stop and Stopping are translated', async () => {
   const { tr, setTranslationLanguage } = await withI18n('approvals.ts');
   for (const l of languages.slice(1)) {
@@ -266,7 +260,7 @@ test('#3723 Context memory has one line per format, from the documented memory f
   const models = src('components/NativeModels.tsx');
   assert.match(models, /KV_CHOICES\.map\(c => \(\{ value: c\.value, label: c\.label, title: c\.hint \}\)\)/);
   for (const text of ['INT8 is the standard: good quality and a medium amount of memory.', 'Q4 uses about half the memory of INT8, but is less precise on very long documents.', 'K8 / V4 uses about a quarter less memory than INT8 and is more precise than Q4. Prompts are 2 to 5% slower.']) assert.ok(models.includes(text), text);
-  // The figures are the ones of docs/DETAILS.md and of native-fit.ts: q4_0 576 and k8v4 816 against int8 1056 bytes per token and layer.
+  // The figures are the ones of native-fit.ts: q4_0 576 and k8v4 816 against int8 1056 bytes per token and layer.
   const fit = src('lib/native-fit.ts');
   assert.match(fit, /int8: 1056, q4_0: 576, k8v4: 816/);
   assert.ok(Math.abs(576 / 1056 - 0.55) < 0.06 && Math.abs(1 - 816 / 1056 - 0.23) < 0.01);

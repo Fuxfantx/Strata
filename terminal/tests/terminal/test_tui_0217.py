@@ -244,7 +244,6 @@ class OfflineDrafterLine(unittest.TestCase):
         self.assertEqual(sum("DFlash2 drafter can't" in n for n in r.notices), 1)       # said once
 
     def test_the_draft_layers_own_line_stays_for_a_launch_that_does_not_use_dflash2(self):
-        from strata_cli.launch import runner
         with Home():
             r = Runner(S.LaunchSettings(family="qwen", model="Q2_0", context=32768, drafting="mtp"), catalog=catalog(HW_12))
             self.assertIsNone(getattr(r, "_df2_offline", None))
@@ -351,25 +350,6 @@ class LastRunNote(Base):
 
 
 # ------------------------------------------------------------------------------------------------ items 12, 13, 15, 18 and the small ones
-
-class MacNote(unittest.TestCase):
-    def ready_line(self, result):
-        events = []
-        with Home(), mock.patch("strata_control.runtime.status", return_value={"state": "stopped"}), \
-                mock.patch("strata_control.runtime.start", return_value=result), \
-                mock.patch.object(Runner, "stop_others"), mock.patch.object(Runner, "check_port_free"), mock.patch.object(Runner, "log_marks", return_value={}), \
-                mock.patch.object(Runner, "start_wait", return_value=60), mock.patch.object(Runner, "report_drafting"), \
-                mock.patch.object(Runner, "mac_first_start", return_value=True):
-            r = Runner(S.LaunchSettings(name="x", family="qwen", model="Q2_0", context=32768), catalog=catalog(HW_12), emit=events.append)
-            r.start()
-        return [e.text for e in events if e.stage == "start"][-1]
-
-    def test_no_ten_seconds_note_when_the_starts_own_answer_already_ran(self):
-        self.assertEqual(self.ready_line({"ok": True, "state": "ready", "generation_ready": True}), "The model is loaded and answering.")
-
-    def test_the_note_stays_for_a_start_that_made_no_answer(self):
-        self.assertIn("10 seconds longer", self.ready_line({"ok": True, "state": "ready"}))
-
 
 class CardsSentence(unittest.TestCase):
     def cards(self, names):

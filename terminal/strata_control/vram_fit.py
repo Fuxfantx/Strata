@@ -39,7 +39,7 @@ import re
 from dataclasses import dataclass, field
 
 CHUNK_STEPS = (1024, 512, 256)                   # a smaller prompt chunk, tried after the default one (1024 is the value measured end to end)
-RESERVE_FLOOR_MIB = 100                 # the lowest reserve the engine accepts without complaint (docs/INTEL.md); never raised
+RESERVE_FLOOR_MIB = 100                 # the lowest reserve the engine accepts without complaint; never raised
 AUTO_CHUNK = 2048                       # what --prefill auto came to on the 8 GB card
 MIN_SLOTS = 128                         # the engine wants 128 cache slots to lend the prompt path; below that it is slow
 SLOT_MIB = 1.243
@@ -114,11 +114,6 @@ def slotted_base_mib(model: str, vendor: str = "intel", drafter: str = "mtp") ->
     return None
 
 
-def known_model(model: str) -> bool:
-    low = str(model or "").lower().replace("_", "-")
-    return any(k in low for k in BASE_MIB)
-
-
 def session_mib(ctx: int, kv: str = "int8", kv_resident: int = 0) -> float:
     """A session's VRAM.  With KV streaming (kv_resident N, below the context) the KV pool holds max(N, 20480) cells; what scales with the whole
     context beyond that (the rope table, the indexer rows) stays."""
@@ -173,10 +168,6 @@ def needed_mib(model: str = "", slots: int = 0, vendor: str = "intel", drafter: 
 def fits(model: str, vram_gb: float, ctx: int, kv: str = "int8", reserve_mib: int = 300, prefill="auto", vendor: str = "intel", slots: int = 0,
          kv_resident: int = 0, drafter: str = "mtp") -> bool:
     return slack_mib(model, vram_gb, ctx, kv, reserve_mib, prefill, vendor, slots, kv_resident, drafter) >= needed_mib(model, slots, vendor, drafter)
-
-
-def ctx_label(ctx: int) -> str:
-    return f"{ctx // 1024}K" if ctx % 1024 == 0 else f"{ctx} tokens"
 
 
 @dataclass
@@ -290,7 +281,22 @@ def fit_start(cfg: dict, args: list, vram_mib: float | None, backend: str | None
         return args, None, ""
 
     def flag(name):
-        return args[args.index(name) + 1] if name in args and args.index(name) + 1 < len(args) else None
+        try:
+            i = args.index(name)
+        except ValueError:
+            return None
+        return args[i + 1] if i + 1 < len(args) else None
+
+    def put(name, value):
+        """`name value` in the output, replacing a value the start already had, and appending one when the flag is there without it (a hand-written config)."""
+        if name in out:
+            i = out.index(name)
+            if i + 1 < len(out):
+                out[i + 1] = value
+            else:
+                out.append(value)
+        else:
+            out.extend([name, value])
 
     res_s = flag("--kv-resident")
     kv_resident = int(res_s) if res_s and str(res_s).isdigit() else 0
@@ -313,17 +319,11 @@ def fit_start(cfg: dict, args: list, vram_mib: float | None, backend: str | None
         return args, None, fr.line
     out = list(args)
     if fr.kv_resident is not None:
-        if "--kv-resident" in out:
-            out[out.index("--kv-resident") + 1] = str(fr.kv_resident)
-        else:
-            out += ["--kv-resident", str(fr.kv_resident)]
-    if fr.prefill is not None and "--prefill" in out:
-        out[out.index("--prefill") + 1] = fr.prefill
+        put("--kv-resident", str(fr.kv_resident))
+    if fr.prefill is not None:
+        put("--prefill", fr.prefill)          # also when the start had no --prefill: the note says the prompts are read in chunks
     if fr.reserve_mib != reserve and vendor not in SINGLE_MEASURED_VENDORS:
-        if "--vram-reserve-mib" in out:
-            out[out.index("--vram-reserve-mib") + 1] = str(fr.reserve_mib)
-        else:
-            out += ["--vram-reserve-mib", str(fr.reserve_mib)]
+        put("--vram-reserve-mib", str(fr.reserve_mib))
     return out, None, fr.line
 
 
@@ -344,7 +344,7 @@ ENGINE_STOP_PATTERNS = (
     re.compile(r"cannot start the prompt path", re.I),
     re.compile(r"device buffers .* do not fit", re.I),
     re.compile(r"weight arena (does not fit|failed)|cudaMalloc\(\d+\) for the weight arena failed", re.I),
-    re.compile(r"(session state|head|native dense projections|weights).*(out of memory|does not fit|failed)", re.I),
+    re.compile(r"\b(session state|head|native dense projections|weights)\b.*(out of memory|does not fit|failed)", re.I),
 )
 ENGINE_LINE = re.compile(r"^(?:\[strata\]\s*)?strata (?:generate|serve|mtp|dflash2|prefill): ", re.I)
 # a line that only reports what the walk did, never why a start stopped

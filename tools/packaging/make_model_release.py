@@ -11,9 +11,8 @@ engines have to be rebuilt for its shape; case C is refused) and prints the plan
     case A  the feed (a `models` entry, the feed re-signed at the next sequence). No app rebuild: the app lists feed models
             from the feed (the Settings update check is enough). `--with-app` adds the app steps when a release has app text anyway.
             Engines and Controls stay as they are: same files, same names.
-    case B  the engine of the model's shape, as its own component (`--shape`, package_engine.py --shape, feed member shape_engines: strata_control/shape_engine.py),
-            plus the feed. The Strata engine, the Controls and the app are not rebuilt: a Control of 0.2.13 or later already installs and runs
-            a shape engine, and the model's family `qwen4exp_<shape>` makes it fetch it.
+    case B  an engine compiled for the model's own geometry: refused here, this branch carries one engine component (`strata-vk`) and no
+            per-shape builds; a case B model can only be released by upstream's own engine line.
 
 Each step shows where it runs, a rough time, the command (printed, never run) and its outputs with sizes.  Sizes are those of the
 previous release's files (`--prev-upload`), so they are estimates for what gets rebuilt and exact for what stays.
@@ -37,7 +36,7 @@ ROOT = REPO / "terminal"          # the Terminal's source tree: the same layout 
 #: tool's data: the Terminal, Control and app packages do not carry packaging/. --templates names another folder (one that also holds CHECKLIST.md, say).
 TEMPLATES = REPO / "tools" / "packaging" / "templates" / "model-release"
 TEMPLATE_NAMES = ("RELEASE-NOTES.md", "MODEL-CARD.md", "CHECKLIST.md")
-sys.path.insert(0, str(ROOT))                         # strata_control.shape_engine (the shape names)
+sys.path.insert(0, str(ROOT))                         # strata_control for the catalogs the planner reads
 
 # artifact names in a release upload folder (phaseA-tests/rel0211/PUBLISH-PLAN.md, scripts/relfinal/expect_rc1.py)
 ENGINE_RE = re.compile(r"^strata-engine-(?P<v>\d[\d.]*)-(?P<plat>.+?)\.(?:tar\.gz|zip)$")
@@ -106,7 +105,7 @@ def plan(report: dict, set_index: int, a, prev: dict) -> dict:
     if case not in ("A", "B"):
         raise SystemExit("case %s: %s. A model release is planned for case A or B only (run tools/qwen4_intake.py)."
                          % (case, v.get("reading", "no verdict in the report")))
-    with_app = bool(a.with_app)                         # a feed model needs no app rebuild (the app lists it from the feed), case B included: the shape engine is fetched by the Control
+    with_app = bool(a.with_app)                         # a feed model needs no app rebuild: the app lists it from the feed
     steps: list[dict] = []
     changed: list[dict] = []        # files that are new or different in the upload folder
     kept: list[dict] = []
@@ -131,39 +130,9 @@ def plan(report: dict, set_index: int, a, prev: dict) -> dict:
          ["intake-pinned.json"])
     n += 1
     if case == "B":
-        shape = a.shape
-        comp = "strata-" + shape.replace("_", "-")
-        for e in prev["engine"]:
-            if e["name"].endswith((".tar.gz", ".zip")):
-                new = renamed(e["name"], e["version"], a.engine_version).replace("strata-engine-", comp + "-", 1)
-                changed.append({"name": new, "size": e["size"], "est": True, "why": "the engine of the shape %s, its own component" % shape})
-        kept += [{"name": e["name"], "size": e["size"], "why": "the Strata engine is not touched: Flash-Next and every other model keep it"} for e in prev["engine"]]
-        kept += [{"name": e["name"], "size": e["size"], "why": "no Control rebuild: a Control of 0.2.13 or later already knows shape engines"} for e in prev["control"]]
-        by_box: dict[str, list] = {}
-        for e in prev["engine"]:
-            by_box.setdefault(box_for(e["plat"]), []).append(e)
-        step("%d" % n, "A geometry header for the model's shape, made from the file", "owner PC (python)", 2,
-             ["# the shape fields the intake listed:"] + ["#   %s is %s (kernels built for %s)" % (d["key"], d["got"], d.get("kernels_built_for", d.get("limit")))
-                                                          for d in v.get("shape_fields_that_differ", [])]
-             + ["python tools/q4geo_synth.py --from-gguf <first shard> --header <geo.hpp> --label %s" % shape,
-                "# every build passes -DSTRATA_GEOMETRY_FILE=<geo.hpp> (Linux packaging scripts: STRATA_CMAKE_EXTRA=\"-DSTRATA_GEOMETRY_FILE=<geo.hpp>\"); give the engines their own version %s" % a.engine_version],
-             note="the engine built for this shape refuses Flash-Next files, so it ships as its own component named after the shape (%s) and never in place of the Strata engine (owner, 2026-11-08; RESULTS-SHAPE.md)" % comp)
-        n += 1
-        for box, es in sorted(by_box.items()):
-            step("%d" % n, "Build the %s engine packages on %s" % (shape, box), "%s (%s)" % (box, BOX_NOTE.get(box, "see the 0.2.11 build plan")), 25 if box.startswith("owner") else 15 if box == "l620" else 10,
-                 ["# per package, as in phaseA-tests/rel0211/scripts (build_*.sh), with the shape's header; then, instead of the usual package_engine.py call:",
-                  "python packaging/package_engine.py --src <stage> --backend <backend> --version %s --shape %s --min-runtime <the Control that knows shape engines> ...   # the usual --arch/--variant/--tree/--min-driver of that platform" % (a.engine_version, shape),
-                  "python packaging/feed_tool.py sign-package <package-folder> --key <FEED-KEY>   # OWNER'S KEY, not run here",
-                  "python packaging/feed_tool.py pack-engine <package-folder> --out <shape-packs> --url-prefix=   # the archive is %s-<version>-<platform>-<backend>, the entry names the shape" % comp],
-                 [renamed(e["name"], e["version"], a.engine_version).replace("strata-engine-", comp + "-", 1) + "  (" + gib(e["size"]) + ", estimated)" for e in es])
-            n += 1
-        step("%d" % n, "Mac: the owner signs and notarises the unsigned %s engine on his Mac, then it is signed into the feed" % shape, "the owner's Mac, about 45 min of his time", 45,
-             ["bash sign-and-notarize.sh --engine strata-engine-%s-macos-arm64-metal-unsigned-folder.tar.gz   # the code is generic: the entrypoint comes from the manifest (the package's id is %s)" % (a.engine_version, comp),
-              "python packaging/feed_tool.py sign-package <the signed folder> --key <FEED-KEY>   # OWNER'S KEY, not run here", "python packaging/feed_tool.py pack-engine <the signed folder> --out <shape-packs> --url-prefix="],
-             [comp + "-%s-macos-arm64-metal.tar.gz" % a.engine_version], owner=True,
-             note="a Mac installs a model of its own shape like every other platform (Terminal and app): the Mac engine of the shape is part of the release; after the Mac package exists and before build-feed")
-    else:
-        kept += [{"name": e["name"], "size": e["size"], "why": "same file, same name; the feed entry is reused"} for e in prev["engine"] + prev["control"]]
+        raise SystemExit("case B (an engine compiled for a model's own geometry) is not carried by this branch: only case A models can be released here")
+
+    kept += [{"name": e["name"], "size": e["size"], "why": "same file, same name; the feed entry is reused"} for e in prev["engine"] + prev["control"]]
 
     step("%d" % n, "The model's feed entry (a `models` member entry, DRAFT)", "owner PC, python only", 2,
          ["python packaging/make_model_release.py --intake <report> --id %s ... --write <OUTDIR>   # writes models/%s.entry.json (the feed's schema; build-feed refuses every [FILL: ...] left in it) and models/%s.model.json (the older draft)" % (a.id, a.id, a.id)],
@@ -189,7 +158,7 @@ def plan(report: dict, set_index: int, a, prev: dict) -> dict:
         n += 1
     feed_cmd = ("python packaging/feed_tool.py build-feed --out <RELEASE> --key <FEED-KEY> --sequence %d --engine <engine-entries> --carry-dsv41 <the last strata-feed.json> --carry-dsv41-base https://github.com/Niko1221/Strata/releases/download/<DSV41-TAG>/ "
                 "--drafters <drafter-entries> --models <models-folder> --control <control-entries>%s%s   # OWNER'S KEY; `--models` is Q4-PREP-B's change"
-                % (a.sequence, " --shapes <shape-entries>" if case == "B" else "", " --app-json latest.json" if with_app else ""))
+                % (a.sequence, " --app-json latest.json" if with_app else ""))
     step("%d" % n, "Sign the feeds at sequence %d (the shared one and linux-aarch64)" % a.sequence, "owner PC, with the owner's key at that moment", 3,
          [feed_cmd, "python packaging/feed_tool.py verify-feed <RELEASE> --pub <FEED-KEY.pub.json>"],
          list(FEED_NAMES), owner=True)
@@ -217,14 +186,8 @@ def plan(report: dict, set_index: int, a, prev: dict) -> dict:
 
 
 def entry_family(s: dict, a) -> str:
-    """The family the feed entry carries: the GGUF architecture, and for a model of its own shape (case B) `qwen4exp_<shape>`, which makes a Control fetch that shape's engine
-    (strata_control/shape_engine.py) and makes an older Control, which does not know the family, leave the model out."""
-    arch = s.get("architecture")
-    shape = getattr(a, "shape", None)
-    if shape and arch == "qwen4exp":
-        from strata_control import shape_engine
-        return shape_engine.family_of(shape)
-    return arch
+    """The family the feed entry carries: the GGUF architecture."""
+    return s.get("architecture")
 
 
 def model_entry(s: dict, a) -> dict:
@@ -369,8 +332,7 @@ def main(argv=None) -> int:
     ap.add_argument("--set", type=int, default=0, help="which set of the report (default 0)")
     ap.add_argument("--id", required=True, help="the model's id in the feed")
     ap.add_argument("--app-version", required=True)
-    ap.add_argument("--engine-version", help="case B: the version of the new shape engine")
-    ap.add_argument("--shape", help="case B: the name of the geometry the engines are compiled for (q4_lite): the engine ships as its own component strata-q4-<shape> and the model's family is qwen4exp_<shape>")
+    ap.add_argument("--engine-version", help=argparse.SUPPRESS)          # kept for old command lines; case B is refused
     ap.add_argument("--min-engine", help="the minimum engine version for the model (case A: the engine that runs it)")
     ap.add_argument("--sequence", type=int, required=True, help="the next feed sequence")
     ap.add_argument("--prev-upload", type=Path, help="the previous release's upload folder (names and sizes)")
@@ -407,14 +369,8 @@ def main(argv=None) -> int:
         raise SystemExit("the report has %d set(s)" % len(report["sets"]))
     s = report["sets"][a.set]
     case = a.case or s.get("verdict", {}).get("case")
-    if case == "B" and not a.engine_version:
-        raise SystemExit("case B builds the engine of the new shape: give --engine-version")
     if case == "B":
-        from strata_control import shape_engine
-        if not a.shape or not shape_engine.valid(a.shape):
-            raise SystemExit("case B: give --shape, the name of the geometry the engines are compiled for (like q4_lite: lower case, digits and _); that engine ships as its own component")
-    elif a.shape:
-        raise SystemExit("--shape is for case B (a model of a new shape); case A runs on the engines as they are")
+        raise SystemExit("case B (an engine compiled for a model's own geometry) is not carried by this branch: only case A models can be released here")
     if case == "A" and a.write and not a.min_engine:
         raise SystemExit("case A: give --min-engine, the first engine version that runs the model (the entry needs it, and build-feed refuses an entry that still says [FILL])")
     prev = scan_upload(a.prev_upload)

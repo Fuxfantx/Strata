@@ -1,0 +1,38 @@
+---
+# clang-tidy reads this for port/engine and port/llama-overlay-vanilla; the vendored llama.cpp tree keeps
+# its own .clang-tidy.  This set targets defects rather than formatting: the single-line if style and the direct-header
+# includes this code base deliberately uses are not reported.
+Checks: >
+    -*,
+    bugprone-*,
+    -bugprone-easily-swappable-parameters,
+    -bugprone-random-generator-seed,
+    -bugprone-signed-bitwise,
+    -bugprone-multi-level-implicit-pointer-conversion,
+    -bugprone-inc-dec-in-conditions,
+    -bugprone-implicit-widening-of-multiplication-result,
+    -bugprone-misplaced-widening-cast,
+    -bugprone-narrowing-conversions,
+    clang-analyzer-*,
+    -clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling,
+    -clang-analyzer-unix.Stream,
+    -clang-analyzer-optin.cplusplus.UninitializedObject,
+    -clang-analyzer-optin.core.EnumCastOutOfRange,
+    -bugprone-exception-escape,
+    performance-*,
+    portability-*,
+    -portability-simd-intrinsics,
+    misc-*,
+    -misc-const-correctness,
+    -misc-non-private-member-variables-in-classes,
+    -misc-no-recursion,
+    -misc-use-anonymous-namespace,
+    -misc-include-cleaner,
+    -misc-explicit-constructor,
+    -misc-predictable-rand,
+    -misc-use-internal-linkage,
+    readability-misleading-indentation,
+    readability-use-std-min-max,
+WarningsAsErrors: '*'
+HeaderFilterRegex: '^(port/engine|port/llama-overlay-vanilla)/.*'
+FormatStyle: none

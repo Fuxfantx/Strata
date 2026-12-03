@@ -8,7 +8,6 @@ engine without asking").  An engine update is the person's choice, and never bes
 from __future__ import annotations
 
 import ast
-import json
 import sys
 import unittest
 from pathlib import Path
@@ -17,7 +16,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from strata_cli.launch import settings as S  # noqa: E402
 from strata_cli.launch.runner import Runner  # noqa: E402
-from strata_control import engine_component as ec, engine_update, updater  # noqa: E402
+from strata_control import engine_component as ec, updater  # noqa: E402
 from tests.terminal.test_launch_engine_first import FakeProc, qwen_catalog, update_events  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]

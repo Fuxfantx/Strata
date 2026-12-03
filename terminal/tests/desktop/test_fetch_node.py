@@ -30,9 +30,14 @@ class PinTests(unittest.TestCase):
 @unittest.skipUnless(os.name == "nt" and POWERSHELL, "Windows PowerShell")
 class PowerShellTests(unittest.TestCase):
     def run_script(self, *args):
-        return subprocess.run([POWERSHELL, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
-                               str(SCRIPTS / "fetch-node.ps1"), *args],
-                              capture_output=True, text=True, timeout=120)
+        result = subprocess.run([POWERSHELL, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+                                 str(SCRIPTS / "fetch-node.ps1"), *args],
+                                capture_output=True, text=True, timeout=120)
+        # AMSI on this machine occasionally faults inside AmsiScanBuffer while PowerShell compiles the script, which
+        # looks like the script dying with 0xC0000005; it says nothing about fetch-node.ps1, so do not report it as one.
+        if result.returncode == 0xC0000005 and "AmsiScanBuffer" in result.stderr:
+            self.skipTest("PowerShell AMSI crashed while compiling the script (host AV, not fetch-node.ps1)")
+        return result
 
     def test_a_zip_with_the_wrong_digest_is_refused_and_nothing_is_installed(self):
         with tempfile.TemporaryDirectory() as directory:

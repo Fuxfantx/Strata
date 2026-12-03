@@ -59,6 +59,15 @@ class PinnedDrafter(Base):
         self.assertEqual(decision.drafter, "mtp")
         self.assertNotIn("--draft-model", cfg["args"])
 
+    def test_a_pin_without_a_data_folder_is_decided_without_a_crash(self):
+        # serve/server.py passes drafting.data_dir_of(args): no --pack / --mtp in the arguments means no data folder.
+        # The pinned drafter is the file to run, so the decision does not need one.
+        path = self.pinned()
+        cfg = self.config(path)
+        decision = drafting.apply(cfg, backend="cuda", archs=["sm_120"], engine=self.exe)
+        self.assertEqual((decision.drafter, decision.note), ("dflash2", ""))
+        self.assertEqual(flag(cfg["args"], "--draft-model"), str(path))
+
     def test_auto_slots_use_the_pin_and_keep_the_other_slot_counts_unchanged(self):
         path = self.pinned()
         for slots, expected in ((2, ("dflash2", "")), (3, ("mtp", drafting.NONE_IN_SLOTS))):

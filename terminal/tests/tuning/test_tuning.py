@@ -31,7 +31,7 @@ class TuningCase(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def plan(self, backend="cuda", objective="generation", hold=(), max_trials=16, repeats=3,
+    def plan(self, backend="vulkan", objective="generation", hold=(), max_trials=16, repeats=3,
              flags=None, dimensions=()):
         return tuning.TuningPlan(
             id="job1", backend=backend, engine="/nonexistent/strata",
@@ -49,40 +49,41 @@ class TuningCase(unittest.TestCase):
 
 
 class TestDimensionValidation(TuningCase):
-    """A backend is offered only the levers its engine can actually accept."""
+    """Only the levers the carried engines accept are offered, and only by the carried backends."""
 
-    def test_metal_is_not_offered_nvidia_only_dimensions(self):
-        offered, excluded = tuning.validate_dimensions("metal")
-        ids = {d.id for d in offered}
-        self.assertNotIn("vram_reserve", ids)
-        self.assertNotIn("pcie_frac", ids)
-        reasons = {e["id"]: e["reason"] for e in excluded}
-        self.assertIn("vram_reserve", reasons)
-        self.assertIn("NVIDIA/AMD", reasons["vram_reserve"])
+    def test_the_table_keeps_only_the_carried_dimensions(self):
+        self.assertEqual(tuning.BACKENDS, ("vulkan", "cpu"))
+        ids = {d.id for d in tuning.DIMENSIONS}
+        self.assertEqual(ids, {"ple_io", "kv", "kv_grow", "spec_min_p"})
+        for removed in ("expert_cache", "host_core", "pool_affinity", "pool_workers",
+                        "vram_reserve", "pcie_frac", "prompt_cache_tail"):
+            self.assertNotIn(removed, ids)
 
-    def test_cuda_is_offered_the_nvidia_dimensions(self):
-        offered, _ = tuning.validate_dimensions("cuda")
-        ids = {d.id for d in offered}
-        self.assertTrue({"vram_reserve", "pcie_frac", "expert_cache"} <= ids)
+    def test_both_carried_backends_are_offered_every_dimension(self):
+        for backend in tuning.BACKENDS:
+            offered, excluded = tuning.validate_dimensions(backend)
+            self.assertEqual({d.id for d in offered}, {d.id for d in tuning.DIMENSIONS}, backend)
+            self.assertEqual(excluded, [], backend)
+
+    def test_a_removed_backend_is_offered_nothing_and_says_why(self):
+        for backend in ("metal", "cuda", "hip", "sycl"):
+            offered, excluded = tuning.validate_dimensions(backend)
+            self.assertEqual(offered, [], backend)
+            self.assertEqual({e["id"] for e in excluded}, {d.id for d in tuning.DIMENSIONS}, backend)
+            for e in excluded:
+                self.assertEqual(e["reason"], f"not a {backend} setting")
 
     def test_a_flag_the_binary_does_not_accept_excludes_the_dimension(self):
         """The static table is not trusted: the actual binary's flag list decides."""
-        offered, excluded = tuning.validate_dimensions("cuda", engine_flags=["--kv", "--ple-io"])
-        ids = {d.id for d in offered}
-        self.assertNotIn("vram_reserve", ids, "a dimension whose flag the binary lacks must be excluded")
+        offered, excluded = tuning.validate_dimensions("vulkan", engine_flags=["--kv", "--ple-io"])
+        self.assertEqual({d.id for d in offered}, {"kv", "ple_io"})
         reasons = {e["id"]: e["reason"] for e in excluded}
-        self.assertIn("does not accept --vram-reserve-mib", reasons["vram_reserve"])
+        self.assertIn("does not accept --kv-grow", reasons["kv_grow"])
+        self.assertIn("does not accept --spec-min-p", reasons["spec_min_p"])
 
     def test_a_flag_the_binary_does_accept_keeps_the_dimension(self):
-        offered, _ = tuning.validate_dimensions("cuda", engine_flags=["--kv", "--vram-reserve-mib"])
-        self.assertIn("vram_reserve", {d.id for d in offered})
-
-    def test_benchmark_only_dimension_is_never_exported(self):
-        tuner = tuning.Tuner(self.tmp / "runs", self.plan(), lambda c: {"tokens_per_s": 1.0})
-        args = tuner._args_for({"prompt_cache_tail": True, "kv": "int8"})
-        self.assertNotIn("--prompt-cache-tail", args,
-                         "a flag the production interface does not accept must not be exported")
-        self.assertEqual(args["--kv"], "int8")
+        offered, _ = tuning.validate_dimensions("vulkan", engine_flags=["--kv", "--kv-grow"])
+        self.assertIn("kv_grow", {d.id for d in offered})
 
     def test_flag_inventory_returns_none_for_a_missing_engine(self):
         self.assertIsNone(tuning.engine_flag_inventory(Path("/nonexistent/strata")))
@@ -103,8 +104,8 @@ class TestDimensionValidation(TuningCase):
 
     def test_flag_inventory_reads_stdout_too(self):
         fake = self.tmp / "fake-engine-stdout.py"
-        fake.write_text("print('  --vram-reserve-mib MIB')\n")
-        self.assertIn("--vram-reserve-mib", tuning.engine_flag_inventory(fake))
+        fake.write_text("print('  --spec-min-p P')\n")
+        self.assertIn("--spec-min-p", tuning.engine_flag_inventory(fake))
 
     def test_a_supported_flag_missing_from_help_is_probed_and_kept(self):
         """Engine 0.1.52 parsed --adapt-decay but did not list it in --help.
@@ -155,12 +156,12 @@ class TestDimensionValidation(TuningCase):
         binary does not accept them. What must never happen is a dimension with no reason being
         dropped silently.
         """
-        offered, excluded = tuning.validate_dimensions("metal", engine_flags=["--unrelated"])
+        offered, excluded = tuning.validate_dimensions("vulkan", engine_flags=["--unrelated"])
         self.assertEqual(offered, [])
         self.assertEqual(len(excluded), len(tuning.DIMENSIONS))
         for e in excluded:
             self.assertTrue(e["reason"].strip(), f"{e['id']} was excluded with no reason given")
-        # The dimensions that ARE Metal concepts are excluded specifically because the binary lacks
+        # The dimensions that ARE Vulkan concepts are excluded specifically because the binary lacks
         # their flags, which is the check that matters.
         by_id = {e["id"]: e["reason"] for e in excluded}
         for dim_id in ("kv", "ple_io", "kv_grow", "spec_min_p"):
@@ -446,14 +447,19 @@ class TestExclusiveLease(TuningCase):
 class TestExportedRetest(TuningCase):
     """A winner is not qualified until the *exported* configuration is measured again."""
 
-    def test_a_configuration_that_loses_its_advantage_on_export_is_withdrawn(self):
+    def test_the_exported_configuration_is_measured_with_the_exported_args(self):
+        seen = []
+
         def measure(args):
-            # The benchmark-only lever carried the gain; without it the engine is at the baseline.
-            return {"tokens_per_s": 90.0 if "--prompt-cache-tail" in args else 50.0}
+            seen.append(dict(args))
+            return {"tokens_per_s": 90.0 if args.get("--kv") == "int8" else 50.0}
 
         outcome = tuning.verify_exported(Path("/engine"), {"--kv": "int8"}, measure)
         self.assertTrue(outcome["verified"])
-        self.assertEqual(outcome["median"], 50.0)
+        self.assertEqual(outcome["median"], 90.0)
+        self.assertTrue(seen)
+        self.assertTrue(all(a == {"--kv": "int8"} for a in seen),
+                        "the retest must measure exactly the argv that would be exported")
 
     def test_an_exported_configuration_that_fails_to_boot_is_not_verified(self):
         def measure(args):
@@ -485,11 +491,22 @@ class TestPersistenceAndReporting(TuningCase):
         self.assertIn("machine", json.dumps(tuning.machine_identity()))
 
     def test_the_report_names_what_was_excluded_and_why(self):
-        plan = tuning.plan_tuning(Path("/nonexistent/strata"), "metal", "m", "generation",
-                                  {"prompt_tokens": 128})
-        self.assertIn("vram_reserve", {e["id"] for e in plan.excluded})
-        self.assertFalse(plan.engine_flags_known,
-                         "a plan must record that the engine could not be interrogated")
+        engine = self.tmp / "stub-engine.py"
+        engine.write_text(
+            "import sys\n"
+            "args = sys.argv[1:]\n"
+            "if args == ['--help']:\n"
+            "    print('  --kv KV')\n"
+            "else:\n"
+            "    print('unknown argument: ' + args[0])\n"
+            "    sys.exit(1)\n")
+        plan = tuning.plan_tuning(engine, "vulkan", "m", "generation", {"prompt_tokens": 128})
+        self.assertTrue(plan.engine_flags_known)
+        self.assertEqual([d["id"] for d in plan.dimensions], ["kv"])
+        reasons = {e["id"]: e["reason"] for e in plan.excluded}
+        self.assertIn("does not accept --kv-grow", reasons["kv_grow"])
+        self.assertIn("does not accept --ple-io", reasons["ple_io"])
+        self.assertIn("does not accept --spec-min-p", reasons["spec_min_p"])
 
     def test_objective_selects_the_metric(self):
         self.assertEqual(self.plan(objective="generation").__class__.__name__, "TuningPlan")
@@ -499,6 +516,38 @@ class TestPersistenceAndReporting(TuningCase):
         tuner2 = tuning.Tuner(self.tmp / "runs2", self.plan(objective="latency"),
                               lambda c: {"tokens_per_s": 1.0})
         self.assertEqual(tuner2._objective_metric(), "ttft_ms")
+
+
+class TestCliBackendChoices(unittest.TestCase):
+    """The tune commands accept only the backends the tuning engine can target."""
+
+    def test_the_cli_and_the_tuning_module_name_the_same_backends(self):
+        from strata_cli import cli
+        self.assertEqual(cli.BACKENDS, tuning.BACKENDS)
+
+    def test_a_removed_backend_is_refused_by_both_tune_commands(self):
+        import contextlib
+        import io
+
+        from strata_cli import cli
+        ap = cli.parser()
+        for command in ("plan", "run"):
+            for backend in ("metal", "cuda", "hip", "sycl"):
+                with self.subTest(command=command, backend=backend):
+                    with contextlib.redirect_stderr(io.StringIO()), \
+                            self.assertRaises(SystemExit) as ctx:
+                        ap.parse_args(["tune", command, "--engine", "e", "--model", "m",
+                                       "--backend", backend])
+                    self.assertEqual(ctx.exception.code, 2)
+
+    def test_a_carried_backend_is_accepted(self):
+        from strata_cli import cli
+        ap = cli.parser()
+        for backend in tuning.BACKENDS:
+            for command in ("plan", "run"):
+                ns = ap.parse_args(["tune", command, "--engine", "e", "--model", "m",
+                                    "--backend", backend])
+                self.assertEqual(ns.backend, backend)
 
 
 if __name__ == "__main__":

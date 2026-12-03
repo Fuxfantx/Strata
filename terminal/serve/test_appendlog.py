@@ -1,7 +1,6 @@
 """#5175: the engine's, the image encoder's and the image generator's lines all stay in the one server log on Windows."""
 from __future__ import annotations
 
-import os
 import subprocess
 import sys
 import tempfile

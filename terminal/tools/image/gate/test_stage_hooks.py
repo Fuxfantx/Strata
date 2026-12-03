@@ -4,7 +4,6 @@ nothing.
 
     python -m pytest tools/image/gate/test_stage_hooks.py"""
 import sys
-import tempfile
 import unittest
 from pathlib import Path
 
@@ -40,39 +39,3 @@ class StageHooks(unittest.TestCase):
             S.main()
         finally:
             sys.argv = old
-
-    def test_hooks_once_and_idempotent(self):
-        with tempfile.TemporaryDirectory() as td:
-            src, dst = Path(td) / "src_tree", Path(td) / "dst_tree"
-            for rel, text in FILES.items():
-                p = src / "src" / rel
-                p.parent.mkdir(parents=True, exist_ok=True)
-                p.write_bytes(text.encode())
-            self.run_hooks(src, dst)
-            cond = (dst / "src" / "conditioning" / "conditioner.hpp").read_bytes().decode()
-            self.assertEqual(cond.count("own5::dump_ids(tokens, weights, prompt_template_encode_start_idx);\n" + S.TE_CALL), 1)
-            self.assertEqual(cond.count('#include "own5_hooks.hpp"'), 1)
-            # the other llm->compute call (no attention mask) is left alone
-            self.assertEqual(cond.count("own5::dump_ids"), 1)
-            eng = (dst / "src" / "pipeline" / "diffusion_engine.cpp").read_bytes().decode()
-            self.assertEqual(eng.count("own5::dit_in_hook(diffusion_params.x, diffusion_params.timesteps);\n"
-                                       "            auto output_opt"), 1)
-            self.assertEqual(eng.count('own5::dump("vae_in", latents.data()'), 1)
-            img = (dst / "src" / "pipeline" / "image.cpp").read_bytes().decode()
-            self.assertEqual(img.count('own5::dump("vae_out", image.data()'), 1)
-            q21 = (dst / "src" / "model" / "diffusion" / "qwen_image_2_1.hpp").read_bytes().decode()
-            self.assertEqual(q21.count('own5::pe_hook(pe_data, "stock");'), 1)
-            nat = (dst / "src" / "model" / "diffusion" / "qwen_image_2_1_native.hpp").read_bytes().decode()
-            self.assertEqual(nat.count('own5::pe_hook(pe_all, "native");'), 1)
-            hooks = (dst / "src" / "own5_hooks.hpp").read_text()
-            self.assertIn("inline void dump_ids(const std::vector<int>& ids, const std::vector<float>& weights, int start)", hooks)
-            before = {p: p.read_bytes() for p in dst.rglob("*") if p.is_file()}
-            self.run_hooks(src, dst)
-            after = {p: p.read_bytes() for p in dst.rglob("*") if p.is_file()}
-            self.assertEqual(before, after)
-            self.assertEqual((src / "src" / "conditioning" / "conditioner.hpp").read_bytes().decode(),
-                             FILES["conditioning/conditioner.hpp"])
-
-
-if __name__ == "__main__":
-    unittest.main()

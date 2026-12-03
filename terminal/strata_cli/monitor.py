@@ -137,7 +137,7 @@ class MonitorApp(App):
         self.next_poll_at = 0.0
         self.next_age_repaint = 0.0
         self.theme_choice = "terminal" if theme == "auto" else theme
-        self.color_choice = "never" if os.environ.get("NO_COLOR") is not None else color
+        self.color_choice = "never" if color == "auto" and os.environ.get("NO_COLOR") is not None else color
         self.glyph_choice = choose_glyphs(glyphs, sys.stdout.encoding, os.environ.get("TERM"))
         from strata_cli import consoleinfo
         self.classic = consoleinfo.classic_style() if consoleinfo.legacy_console() else None
@@ -166,11 +166,10 @@ class MonitorApp(App):
             self._schedule_poll(force=True)
 
     def _apply_theme(self) -> None:
-        bg, panel, fg, mute = {
-            "dark": ("#0e1113", "#161a1d", "#eef1f3", "#8e979f"),
-            "light": ("#f9fafb", "#ffffff", "#221e1f", "#6f6f6f"),
-            "terminal": ("transparent", "transparent", "ansi_default", "ansi_default"),
-        }[self.theme_choice]
+        from strata_cli.launch.widgets import DARK, LIGHT
+        palette = {"dark": DARK, "light": LIGHT}.get(self.theme_choice)
+        bg, panel, fg, mute = ((palette.bg, palette.panel, palette.fg, palette.mute) if palette
+                               else ("transparent", "transparent", "ansi_default", "ansi_default"))
         if self.color_choice == "never":
             bg, panel, fg, mute = "transparent", "transparent", "ansi_default", "ansi_default"
         self.set_class(self.theme_choice == "light" and self.color_choice != "never", "theme-light")   # pop-ups and the Connect view follow it
@@ -233,8 +232,9 @@ class MonitorApp(App):
                                   detail=self.detail, connection_state=self.connection_state, connect=self.connect_enabled)
             display = Text(content, no_wrap=True, overflow="crop")
             if self.color_choice != "never":
-                accent = "#0c8a60" if self.theme_choice == "light" else "#34d399"
-                muted = "#6f6f6f" if self.theme_choice == "light" else "#8e979f"
+                from strata_cli.launch.widgets import DARK, LIGHT
+                palette = LIGHT if self.theme_choice == "light" else DARK
+                accent, muted = palette.accent, palette.mute
                 offset = 0
                 for line in content.splitlines(keepends=True):
                     stripped = line.strip()

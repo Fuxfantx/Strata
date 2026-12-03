@@ -8,14 +8,13 @@ from __future__ import annotations
 import json
 import os
 import stat
-import sys
 import unittest
 from pathlib import Path
 from unittest import mock
 
 from strata_control import engine_component as ec
 from strata_control import engine_library as lib
-from strata_control import local_engine, updater
+from strata_control import local_engine
 from tests.terminal.test_updater import UpdaterCase
 
 POSIX = os.name != "nt"

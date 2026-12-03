@@ -89,6 +89,58 @@ EFFORT_TEXT = {"low": "Reasoning effort is set to low. Keep your thinking brief 
 VISION_START = "<|vision_start|>"
 
 
+# The Hy4-Flash pack names its picture rows with its own control tokens: start 120118, pad 120120, end 120119, newline
+# 120121 (video 120122-124). Its template writes start+pad+end once per picture, like Qwen's vision_start+image_pad+
+# vision_end, so the substitution finds one pad token per picture either way.
+IMAGE_PAD_HY4 = "<｜hy_image▁pad:opensource｜>"
+VISION_START_HY4 = "<｜hy_image▁start:opensource｜>"
+
+
+def image_markers(tok, ids=()):
+    """(pad text, pad id, start id) for the picture vocabulary this prompt uses.
+
+    Qwen3.8 writes `<|vision_start|><|image_pad|><|vision_end|>`; the Hy4-Flash pack writes its own control tokens (start
+    120118, pad 120120, end 120119 in the released pack), so a tokenizer that encodes those to one id each selects them.
+    With `ids` given, the pair whose start marker the prompt actually carries wins, which is what the substitution keys
+    on; neither pair matching (a byte tokenizer in a test, an unknown family) keeps the Qwen names and the single ids the
+    old code used."""
+    seen = set(ids)
+    first = None
+    for pad, start in ((IMAGE_PAD, VISION_START), (IMAGE_PAD_HY4, VISION_START_HY4)):
+        p, s = tok.encode(pad, parse_special=True), tok.encode(start, parse_special=True)
+        if len(p) != 1 or len(s) != 1:
+            continue
+        if first is None:
+            first = (pad, p[0], s[0])
+        if s[0] in seen and p[0] in seen:
+            return pad, p[0], s[0]
+    if first is not None:
+        return first
+    return IMAGE_PAD, tok.encode(IMAGE_PAD, parse_special=True)[0], tok.encode(VISION_START, parse_special=True)[0]
+
+
+def expand_images(ids, pad, start, literal, counts):
+    """One pad token per picture -> one per image token (its row count).
+
+    Only a pad token right after the start marker is a picture's place; a pad token anywhere else is the literal text a
+    message spelled (#150, an agent reading these docs) and keeps its own tokens. Raises ValueError when the prompt and
+    its pictures do not match."""
+    out, k = [], 0
+    for j, t in enumerate(ids):
+        if t == pad and j > 0 and ids[j - 1] == start:
+            if k == len(counts):
+                raise ValueError("the prompt and its images do not match")
+            out += [pad] * counts[k]
+            k += 1
+        elif t == pad:
+            out += literal
+        else:
+            out.append(t)
+    if k != len(counts):
+        raise ValueError("the prompt and its images do not match")
+    return out
+
+
 # #606: a reply that repeats one token this many times in a row is ended there ("length"): a model in a loop, or a
 # broken state that answers one token forever (an issue saw 36,689 tokens of "!"). The config's "repeat_stop_tokens"
 # sets it; 0 turns it off.
@@ -99,17 +151,6 @@ ANSWER_ROOM_MIN_CAP = 1024    # 0.1.45: from this max_tokens on, thinking withou
 
 
 ANSWER_RESERVE_MIN = 512     # #984: the tokens kept for the answer when a thinking budget is cut down to fit max_tokens
-
-
-# Inkling-2-Mini's default thinking budget (tokens) at each thinking level, when neither the request nor the config names one.  One number for all
-# levels: STRATA_INKLING_THINKING_BUDGET (config: inkling_thinking_budget), 0 = none.  Chosen from the study in
-# phaseA-tests/rel0221/RESULTS-0221-THINKING.md.
-INKLING_BUDGET_BY_EFFORT = {"none": 1024, "minimal": 1024, "low": 2048, "medium": 4096, "high": 8192, "xhigh": 16384, "max": 16384}
-INKLING_ROOM_MIN_CAP = 16    # from this max_tokens on an Inkling reply keeps its share for the answer (the other families: ANSWER_ROOM_MIN_CAP)
-# What an Inkling reply says when truly nothing visible could be produced (never an empty string; finish_reason stays "length" / "stop").
-NO_ANSWER_LENGTH = ("[No answer: the model used all of the reply's token limit while thinking. Ask again with a higher max_tokens or a lower "
-                    "thinking budget (reasoning_budget_tokens).]")
-NO_ANSWER_STOP = "[No answer: the model ended its reply without writing one. Ask again, or rephrase.]"
 
 
 FIT_MIN_ROOM = 1024          # #5924: fit_max_tokens never shortens max_tokens below this (a 400 instead; see fit_floor)
@@ -135,7 +176,6 @@ REASONING_WRAP_UP = "\n\nI have thought about this long enough; time to give my 
 # continues from the live session.  Without it the engine ran a window or two past the cut, and the next pass read the
 # whole reasoning again from the checkpoint before it.  The server's own key in `sampling`, never a client's.
 HOLD_KEY = "_strata_hold"
-KEEP_CKPT_KEY = "_strata_keep_ckpt"     # Inkling: a later pass of one request - the engine keeps the slot's prompt-end checkpoint (ckpt=0; the server sets it)
 
 
 # #728: opt-in handling of reasoning that repeats whole passages (which the single-token guard above cannot see).

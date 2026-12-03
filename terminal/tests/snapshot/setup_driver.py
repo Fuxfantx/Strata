@@ -5,8 +5,6 @@ now `config_for(inputs, lib)`.  Here the inputs are built from the machine class
 (`low_ram_wanted`, `unsloth_budget`, `budget_choice`, `low_ram_resident`, `flash_vision_encoder`, ...), and the probes of the machine (nvidia-smi, the disk kind,
 the compute mode, a saved calibration) are answered by `ProbeLib`, a view of the setup module with those few functions replaced.  What is assumed is recorded in the
 `inputs` field of the record, so a reviewer sees it.
-
-Not driven: Intel Arc (setup hands over to sycl/setup_intel.py) and the Mac (metal/setup_mac.py and `mac_dsv41_setup`): other scripts write their configs.
 """
 
 from __future__ import annotations
@@ -19,12 +17,6 @@ from argparse import Namespace
 from unittest import mock
 
 from .world import ROOT, World, context_for
-
-NOT_DRIVEN = {
-    "arc_a750": "Intel Arc: setup.py hands over to sycl/setup_intel.py (sycl_setup), which writes its own config; it is not behind a seam yet",
-    "mac_small": "Mac: setup.py hands over to metal/setup_mac.py (mac_setup) and, for DeepSeek, to mac_dsv41_setup(); they write their own configs; not behind a seam yet",
-    "mac_large": "Mac: setup.py hands over to metal/setup_mac.py (mac_setup) and, for DeepSeek, to mac_dsv41_setup(); they write their own configs; not behind a seam yet",
-}
 
 
 class ProbeLib:
@@ -103,10 +95,7 @@ def _qwen(setup, world: World, lib: ProbeLib, say) -> tuple[dict, dict]:
         budget = setup.budget_choice(model, ram, None, uma=bool(gpu.get("uma"))) if in_budget else None
         low_ram = setup.low_ram_wanted(model, ram, "auto")
         kv = "fp16" if ctx <= 8192 else "int8"
-        vision = setup.hip_vision("yes", gpu["vram_gb"]) if hip else setup.flash_vision_encoder("yes", gpu)
-        reader = None
-        if hip:
-            vision, reader = setup.hip_reader(world.engine_dir, vision, gpu)
+        vision = setup.flash_vision_encoder("yes", gpu)
         resident = False
         if low_ram and not fam.get("ready"):
             vram = setup.low_ram_vram(gpu) - (setup.VISION[vision]["reserve_mib"] / 1024 if vision != "none" else 0)
@@ -119,7 +108,7 @@ def _qwen(setup, world: World, lib: ProbeLib, say) -> tuple[dict, dict]:
         a=a, adopted=None, chosen=[gpu], cuda_tk=13, draft_vocab=None, eng=world.engine_dir, engine_ver=(0, 2, 12), esp=None, fam=fam, family=family,
         gpu=gpu, hip=hip, in_budget=in_budget, lib_dirs=[], low_ram=low_ram, meta={"version": "0.2.12"}, mmproj=world.models / fam.get("mmproj", setup.MMPROJ),
         model=model, model_args=model_args, models_dir=world.gguf_dir, multi=[], pack=world.pack, ple=ple, port=8080, q4_split=False, ram=ram,
-        reader=reader, ready=False, rope_scale=1.0, rt=world.mtp, scaling=None, shards=shards, tag=tag, vision=vision, ctx=ctx, kv=kv,
+        rope_scale=1.0, rt=world.mtp, scaling=None, shards=shards, tag=tag, vision=vision, ctx=ctx, kv=kv,
         resident=resident, budget=budget, GGUFFile=FakeGGUF)
     summary = {"family": family, "model": model, "ram_gb": ram, "gpu": {k: gpu[k] for k in sorted(gpu) if k not in ("driver",)}, "context": ctx, "kv": kv,
                "vision": vision, "low_ram": low_ram, "resident": resident, "ram_budget_gib": budget, "in_budget": in_budget, "engine_version": "0.2.12"}
@@ -131,8 +120,6 @@ def _qwen(setup, world: World, lib: ProbeLib, say) -> tuple[dict, dict]:
 def drive_setup(world: World) -> dict:
     from .driver import engine_start
     command = f"strata setup --family {world.mset.family} --model {world.mset.model} --yes --no-start"
-    if world.machine.key in NOT_DRIVEN:
-        return {"entry": "setup", "command": command, "not_driven": NOT_DRIVEN[world.machine.key]}
     if str(ROOT) not in sys.path:
         sys.path.insert(0, str(ROOT))
     import setup

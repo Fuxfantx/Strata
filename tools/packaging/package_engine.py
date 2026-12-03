@@ -40,7 +40,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import binary_deps  # noqa: E402
-from strata_control import engine_component as ec, shape_engine  # noqa: E402
+from strata_control import engine_component as ec  # noqa: E402
 from strata_control.components import BACKEND_MATRIX, host_platform  # noqa: E402
 
 
@@ -57,7 +57,7 @@ def sha256(path: Path) -> str:
 def wanted(path: Path) -> bool:
     name = path.name.lower()
     return (name.endswith((".dll", ".so", ".dylib", ".metallib")) or ".so." in name or name == "build.json"
-            or name.startswith("license") or name in ("strata-vision", "strata-vision.exe", "strata-vision-hip", "strata-vision-hip.exe"))   # the picture readers (CPU, AMD GPU) beside the engine
+            or name.startswith("license") or name in READER_NAMES)   # the picture reader beside the engine
 
 
 READER_NAMES = ("strata-vision", "strata-vision.exe")
@@ -90,8 +90,8 @@ def check_picture_reader(src: Path, backend: str, target: str, archs: tuple[str,
     if target.startswith("macos"):
         if reader is None and not allow_none:
             raise SystemExit("refusing to package the macOS engine without its picture reader: a Mac with this package could not read "
-                             "a picture (#3697). Build it with packaging/build_vision_mac.sh and copy strata-vision beside strata "
-                             "(or give --no-picture-reader to ship a text-only package on purpose).")
+                             "a picture (#3697). Build it with the engine (port/engine/CMakeLists.txt builds strata-vision beside strata) and copy "
+                             "strata-vision beside strata (or give --no-picture-reader to ship a text-only package on purpose).")
         if reader is None:
             notes.append("no picture reader in this macOS package: pictures are off for it")
         return notes
@@ -113,7 +113,7 @@ def check_picture_reader(src: Path, backend: str, target: str, archs: tuple[str,
                 else "the reader has no code for " + ", ".join(f"sm_{n}" for n in missing))
         raise SystemExit(f"refusing to package the {variant or backend} engine with this picture reader: {what}. A reader reused from an "
                          "older build stops with 'device kernel image is invalid' on a card it was not built for (#3669). Build it for the "
-                         "package's architectures (packaging/build_vision_windows.bat, packaging/build_cuda_linux.sh) and record them as "
+                         "package's architectures (the engine's CMake build) and record them as "
                          "vision_archs in BUILD.json (or give --allow-stale-vision).")
     if missing:
         notes.append("picture reader NOT built for " + ", ".join(f"sm_{n}" for n in missing) + " (allowed by --allow-stale-vision)")
@@ -167,29 +167,20 @@ def build(src: Path, backend: str, version: str, target: str, out: Path, *, entr
           archs: tuple[str, ...] = (), min_driver: dict | None = None, build_id: str | None = None,
           min_runtime: str | None = None, notes: str = "", tree: bool = False, include: list[str] | None = None,
           variant: str = "", search: list[Path] | None = None, allow_libs: list[str] | None = None,
-          check_reader: bool = False, allow_stale_vision: bool = False, allow_no_reader: bool = False,
-          shape: str = "") -> Path:
-    if shape:
-        if not shape_engine.valid(shape):
-            raise SystemExit(f"--shape {shape!r} is not a model shape name (the compiled geometry's name, like q4_lite: lower case, digits and _)")
+          check_reader: bool = False, allow_stale_vision: bool = False, allow_no_reader: bool = False) -> Path:
     if backend not in BACKEND_MATRIX:
         raise SystemExit(f"unknown backend {backend!r}")
     if backend != "cpu" and not archs:
         raise SystemExit(f"a {backend} package needs at least one --arch (sm_86, gfx1201, ...)")
     if backend == "cuda" and variant == "cuda12" and not any(a in ("sm_60", "sm_61", "sm_70") for a in archs):
-        # #3503: the cuda12 package is what the feed and docs/DOCKER.md offer to GTX 10 / P100 / V100; one built for
+ # #3503: the cuda12 package is what the feed and offer to GTX 10 / P100 / V100; one built for
         # sm_75 and up starts a restart loop on those cards ("this PC's GPU is sm_60")
         raise SystemExit("refusing to package the cuda12 engine without sm_60, sm_61 or sm_70: it is the Pascal and Volta build "
-                         "(CUDA 12.9, -DSTRATA_EXPERIMENTAL_SM60=ON, --arch sm_60 --arch sm_61 --arch sm_70 ...; see packaging/build_cuda_linux.sh)")
-    if backend == "hip" and shape not in shape_engine.CUSTOM_SHAPES:         # custom shape runners (Hy4-Flash, Inkling-2-Mini) carry their own kernels (no hipBLASLt)
-        from strata_control import hipblaslt_tuning
-        problems = hipblaslt_tuning.check_stage(src, archs)
-        if problems:
-            raise SystemExit("refusing to package the AMD engine:\n  " + "\n  ".join(problems))
-    entrypoint = entry or (shape_engine.exe_name(shape, target=target) if shape in shape_engine.CUSTOM_SHAPES else ("strata.exe" if target.startswith("windows") else "strata"))
+                         "(CUDA 12.9, -DSTRATA_EXPERIMENTAL_SM60=ON, --arch sm_60 --arch sm_61 --arch sm_70 ...)")
+    entrypoint = entry or ("strata.exe" if target.startswith("windows") else "strata")
     if not (src / entrypoint).is_file():
         raise SystemExit(f"{src / entrypoint} does not exist")
-    if check_reader and shape not in shape_engine.CUSTOM_SHAPES:   # custom shape runners (Hy4-Flash, Inkling-2-Mini) read pictures inside their runner (no strata-vision)
+    if check_reader:
         for note in check_picture_reader(src, backend, target, archs, variant=variant, allow_stale=allow_stale_vision,
                                          allow_none=allow_no_reader):
             print("note: " + note)
@@ -211,13 +202,11 @@ def build(src: Path, backend: str, version: str, target: str, out: Path, *, entr
         files += _vc_runtime_notice(staging, target, files)
         if target.startswith("macos"):
             _refuse_too_new_for_mac(staging)
-        component_id = shape_engine.component_id(shape) if shape else ec.COMPONENT_ID     # the engine of a model shape is its own component (strata_control/shape_engine.py)
+        component_id = ec.COMPONENT_ID
         manifest = {"schema_version": ec.SCHEMA_VERSION, "id": component_id, "name": component_id,
                     "version": version, "platform": target, "backend": backend, "archs": list(archs),
                     "min_driver": dict(min_driver or {}), "build_id": build_id or git_build_id(),
                     "entrypoint": entrypoint, "files": files, "signature": None}
-        if shape:
-            manifest["shape"] = shape
         if variant:
             manifest["variant"] = variant
         if min_runtime:
@@ -226,7 +215,7 @@ def build(src: Path, backend: str, version: str, target: str, out: Path, *, entr
             manifest["notes"] = notes
         (staging / ec.MANIFEST).write_text(json.dumps(manifest, indent=1) + "\n", encoding="utf-8")
         if os.name != "nt":
-            for exe_name in (entrypoint, "strata-vision", "strata-vision-hip"):      # the programs setup starts: executable in the tar
+            for exe_name in (entrypoint, "strata-vision"):      # the programs setup starts: executable in the tar
                 if (staging / exe_name).is_file():
                     (staging / exe_name).chmod(0o755)
         ec.verify(ec.read_manifest(staging, component_id), full=True)
@@ -343,9 +332,6 @@ def main(argv: list[str] | None = None) -> int:
                     help="folder to copy a missing imported DLL from (default on Windows: CUDA_PATH/bin/x64, HIP_PATH/bin, PATH)")
     ap.add_argument("--allow-lib", action="append", default=[], metavar="NAME",
                     help="an imported library that really is provided by the target system (rare; named so the check passes)")
-    ap.add_argument("--shape", default="", metavar="GEOMETRY",
-                    help="package the engine of a model shape (the name the engine was compiled for, -DSTRATA_GEOMETRY=q4_lite): its own component strata-q4-lite, installed "
-                         "next to the Strata engine and never in place of it (strata_control/shape_engine.py)")
     ap.add_argument("--include", action="append", default=[], metavar="GLOB", help="more files, relative to --src")
     ap.add_argument("--stamp-vision", type=Path, metavar="STAGE", help="write --vision-archs into STAGE/BUILD.json and exit")
     ap.add_argument("--vision-archs", default="", help="with --stamp-vision: the architectures the reader was built for, e.g. '60;61;70;75;80;86;89'")
@@ -355,7 +341,7 @@ def main(argv: list[str] | None = None) -> int:
     a = ap.parse_args(argv)
     if a.verify:
         try:
-            component = ec.read_manifest_any(a.verify)
+            component = ec.read_manifest(a.verify)
             ec.verify(component, full=True)
         except ec.ComponentProblem as exc:
             print(f"{a.verify}: REFUSED: {exc}")
@@ -393,7 +379,7 @@ def main(argv: list[str] | None = None) -> int:
                    archs=tuple(a.arch), min_driver=drivers, build_id=a.build_id, min_runtime=a.min_runtime,
                    notes=a.notes, tree=a.tree, include=a.include, variant=a.variant,
                    search=a.search, allow_libs=a.allow_lib, check_reader=True, allow_stale_vision=a.allow_stale_vision,
-                   allow_no_reader=a.no_picture_reader, shape=a.shape)
+                   allow_no_reader=a.no_picture_reader)
     entries = [p for p in folder.rglob("*") if p.is_file()]
     total = sum(p.stat().st_size for p in entries)
     print(f"{folder}  ({total / (1 << 20):.1f} MiB, {len(entries)} files, manifest sha256 {package_sha256(folder)})")

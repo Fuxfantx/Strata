@@ -2,6 +2,8 @@ r"""pytest: setup.py's data-folder migration (#198) saves the data folder it set
 (%APPDATA%\Strata\settings.json, ~/.config/strata/settings.json) and can MOVE model files from a folder it finds there.
 A test that reaches it must never touch the real file, so the whole session gets its own config home."""
 import os
+import shutil
+import site as _site
 import tempfile
 
 import pytest as _pytest
@@ -43,10 +45,27 @@ try:
 except ImportError:
     pass
 
+# STRATA_NODE names the Node executable when it is not on PATH (the DSH runtime, a portable distribution); the tests
+# probe `shutil.which("node")` in several places, so its folder joins PATH for this session.
+if os.environ.get("STRATA_NODE"):
+    os.environ["PATH"] = os.path.dirname(os.environ["STRATA_NODE"]) + os.pathsep + os.environ.get("PATH", "")
+
+# The app-entry snapshots are driven with Node 24.  Where Node is absent they are skipped by name (the one code path the
+# snapshot test provides for exactly that) instead of failing the Python suite: the app's own checks report themselves.
+if shutil.which("node") is None:
+    os.environ.setdefault("STRATA_SNAPSHOT_SKIP_APP", "1")
+
 _home = tempfile.mkdtemp(prefix="strata-pytest-config-")
 # a STRATA_SETTINGS_FILE inherited from the shell would point every test at the real file whatever APPDATA says (strata_mcp.Strata.settings_path): none for the session
 os.environ.pop("STRATA_SETTINGS_FILE", None)
+# Python derives the per-user site-packages directory from APPDATA on Windows. Redirecting APPDATA is what keeps
+# the tests out of the real config folders, but it also hid the user-installed packages from every child process a
+# test starts (the script-mode and structured tests spawn `python serve/server.py`, which then failed on jinja2 as
+# "No module named 'jinja2'"). Pinning PYTHONUSERBASE to the real base keeps the user site visible to children
+# while APPDATA stays redirected; an explicit PYTHONUSERBASE is not overridden.
+_user_base = os.environ.get("PYTHONUSERBASE") or _site.getuserbase()
 os.environ["APPDATA"] = _home
+os.environ["PYTHONUSERBASE"] = _user_base
 os.environ["XDG_CONFIG_HOME"] = _home
 # The per-user STATE and DATA folders too (%LOCALAPPDATA%\Strata: tuning/recheck.json, the engine store, the update records; ~/.local/state, ~/.local/share).
 # A test that installs a stub engine marks saved tuning presets for a re-check there: on 2026-10-24 one such run left an entry in the owner's real
@@ -80,7 +99,7 @@ if os.name != "nt" and not os.environ.get("STRATA_TEST_REAL_NVIDIA_SMI"):
 # 1.2 GB), and one on a box without internet hung for the whole timeout. Every connect and every name lookup of this process is checked:
 # loopback and local sockets pass; anything else is refused at once (ConnectionRefusedError / gaierror, which the code under test reads as
 # "offline") and the test FAILS, naming the host. A live test sets STRATA_TEST_ALLOW_NETWORK=1 itself (the
-# STRATA_LIVE_HF test class in tools/ does). Child processes are not covered (the install.sh tests use loopback servers only).
+# STRATA_LIVE_HF test class in tools/ does). Child processes are not covered (the tests use loopback servers only).
 # Three things that are not "the network" pass, named here: a UDP connect() (it only names the peer and sends nothing: tests that ask which address
 # leads out), a lookup of this computer's own host name, and the RFC 5737 documentation addresses (192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24,
 # which nothing answers: a test that needs an address that cannot work); they are called (a), (b) and (c) below. Every use is counted per test and

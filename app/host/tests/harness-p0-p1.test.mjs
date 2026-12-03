@@ -111,8 +111,6 @@ test('P0.3: llm-shape pins Turn-1 root prefix for Qwen agent sessions and withEa
   };
   assert.equal(shapeBody(turn2, { nativeAgent: true }).strata_prefix, undefined, 'later turns park full conversation');
 
-  const inklingTurn1 = { ...turn1, model: 'Inkling-2-Mini SQ-20' };
-  assert.equal(shapeBody(inklingTurn1, { nativeAgent: true }).strata_prefix, undefined, 'Inkling uses server chunk-aligned auto-prefix');
 
   const withImg = {
     ...turn1,

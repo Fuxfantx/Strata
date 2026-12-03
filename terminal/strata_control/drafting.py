@@ -493,11 +493,11 @@ SLOT_RESERVE_MIB = 700       # the engine's default --vram-reserve-mib
 DEFAULT_CONTEXT = 131072     # --max-context when the arguments name none (the 128K default)
 
 #: model families (strata launch --family) the drafter was trained for and measured on: Qwen3.8-Flash-Next, its Gyro build and Unsloth's quantizations of the same weights
-#: (UD-IQ4_XS, UD-Q4_K_XL...; DFlash2 numbers measured on UD-Q4_K_XL on Strix, R9700 and M5 Max). Not Swift (UkisAI's fine-tune), Coder (ISTA-DASLab's coding version) or NVFP4:
+#: (UD-IQ4_XS, UD-Q4_K_XL...; DFlash2 numbers measured on UD-Q4_K_XL on Strix, R9700 and M5 Max). Not Swift (UkisAI's fine-tune) or Coder (ISTA-DASLab's coding version):
 #: no DFlash2 acceptance numbers for them, they start the MTP.
 SUPPORTED_FAMILIES = ("qwen", "gyro", "unsloth")
 #: The model_name setup.py (and metal/setup_mac.py) write: f"{family name}-{model.lower()}": qwen3.8-flash-next-iq3_s, qwen3.8-flash-next-gyro-gyro-s,
-#: qwen3.8-flash-next-unsloth-ud-q4_k_xl. (Coder is qwen3.8-flash-next-coder-iq1_m, NVFP4 qwen3.8-flash-next-nvfp4-nvfp4: neither matches.) Mirrored in
+#: qwen3.8-flash-next-unsloth-ud-q4_k_xl. (Coder is qwen3.8-flash-next-coder-iq1_m: it does not match.) Mirrored in
 #: app/host/server/native-settings.mjs; tests/drafting.test.mjs keeps the two the same.
 _SUPPORTED_NAME = re.compile(r"^qwen3\.8-flash-next(-gyro-[a-z0-9._-]+|-unsloth-[a-z0-9._-]+|-(q|iq|tq)\d[a-z0-9_.]*)?$", re.IGNORECASE)
 
@@ -528,8 +528,8 @@ TARGET_ARCH = "qwen4exp"                                    # general.architectu
 PACK_TARGET = {"hidden": 2560, "vocab": 248320, "taps": (5, 15, 25, 35, 45)}
 #: The model name a file that fits is treated as (the plain family name: no quantization, so no per-quantization table entry applies).
 FILE_FITS_AS = "qwen3.8-flash-next"
-#: Names the DFlash2 exclusions above stand for (Coder, NVFP4, Swift): a file under such a name stays out whatever its header says.
-_EXCLUDED_NAME = re.compile(r"coder|nvfp4|swift", re.IGNORECASE)
+#: Names the DFlash2 exclusions above stand for (Coder, Swift): a file under such a name stays out whatever its header says.
+_EXCLUDED_NAME = re.compile(r"coder|swift", re.IGNORECASE)
 _GGUF_HEAD = 1 << 20                                        # bytes of a GGUF read for its header (the keys are in the first few KB; the vocabulary's words are never read)
 _PACK_HEAD = 1 << 16
 _GGUF_SCALAR = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8}
@@ -597,7 +597,7 @@ def gguf_facts(path: Any) -> dict[str, Any] | None:
     return facts if facts["arch"] else None
 
 
-#: The model_name setup writes for a set of each family (setup.py's family names): f"{name}-{model.lower()}". Coder, Swift and NVFP4 are left out on purpose (no DFlash2 numbers).
+#: The model_name setup writes for a set of each family (setup.py's family names): f"{name}-{model.lower()}". Coder and Swift are left out on purpose (no DFlash2 numbers).
 _SET_NAME_PREFIX = {"qwen": "qwen3.8-flash-next", "unsloth": "qwen3.8-flash-next-unsloth", "gyro": "qwen3.8-flash-next-gyro"}
 _known_names: dict[tuple[str, int, int], str | None] = {}
 
@@ -721,7 +721,7 @@ def converted_ok(data_dir: str | Path | None, *, size: int | None = None, sha256
         marker = path.with_name(path.name + ".ok")
         try:
             known = json.loads(marker.read_text(encoding="utf-8"))
-            if known.get("size") == stat.st_size and known.get("mtime_ns") == stat.st_mtime_ns and known.get("sha256") == want_sha:
+            if isinstance(known, dict) and known.get("size") == stat.st_size and known.get("mtime_ns") == stat.st_mtime_ns and known.get("sha256") == want_sha:
                 return True
         except (OSError, ValueError):
             pass
@@ -858,10 +858,6 @@ def card_vram_mib(cfg: dict[str, Any], backend: str | None, archs: Any = None) -
         reader = gpu_reader((indices or [0])[0], amd=(backend == "hip"))
         if not reader.ok():
             return None
-        from serve import telemetry as _tm
-        if isinstance(reader, _tm._Metal):                   # (M2) a Mac's total is the Metal working set: no live registry read for it
-            total = _tm.metal_working_set()
-            return float(int(total) >> 20) if total else None
         total = reader.read().get("mem_total")
         return float(int(total) >> 20) if total else None
     except Exception:                                    # noqa: BLE001 - an unreadable card means "not known to be resident"
@@ -1107,7 +1103,7 @@ _NATIVE_TOTAL = re.compile(r"\bn_expert (\d+), total (\d+)")
 
 
 def pack_slot_mib(args: list[Any]) -> float:
-    """MiB of one engine slot for the pack ``--pack`` names. A native-experts pack (Unsloth, i-quant, NVFP4) gives its expert bytes in the first line of
+    """MiB of one engine slot for the pack ``--pack`` names. A native-experts pack (Unsloth, i-quant) gives its expert bytes in the first line of
     native_experts.txt, over n_expert per layer and one line per layer: UD-Q4_K_XL is 77,017,907,200 bytes over 512 x 48, 2.99 MiB a slot, as its engine
     logs it ("expert cache 2710 slots, 7.90 GiB" on a 16 GB card). The ISTA-DASLab i-quant packs have the file too: IQ3_S 1.952 MiB (SLOT_MIB, the set the
     steps were measured on), IQ3_XXS 1.665 MiB. A pack without the file (the canonical Q2_0 pack), or no --pack, is priced at SLOT_MIB.
@@ -1320,13 +1316,6 @@ def vocab_for_languages(ui: Any = (), region: Any = (), keyboards: Any = ()) -> 
             if script:
                 return script, tag.replace("_", "-").split(".", 1)[0].split("@", 1)[0].split("-", 1)[0].lower()
     return "cjk", ""
-
-
-def _windows_names(call) -> list[str]:
-    try:
-        return [x for x in call() if x]
-    except Exception:                        # noqa: BLE001 - a signal that cannot be read says nothing
-        return []
 
 
 def os_language_signals(env: Any = None, system: str | None = None) -> dict[str, list[str]]:
@@ -1735,11 +1724,11 @@ def apply(cfg: dict[str, Any], *, klass: str = "other", data_dir: str | Path | N
     name = cfg.get("model_name")
     fit = ""
     if not supported_model(name, family):
-        # the name is not one setup writes: what the FILE is decides (a renamed Flash-Next file, a hand-written config, a feed model under its own name); Coder, NVFP4 and Swift stay out by name
+        # the name is not one setup writes: what the FILE is decides (a renamed Flash-Next file, a hand-written config, a feed model under its own name); Coder and Swift stay out by name
         fit = file_fit(args, data_dir) if family is None and not _EXCLUDED_NAME.search(str(name or "")) else ""
         if fit == "fits":
             name = known_name_of_file(args) or FILE_FITS_AS        # a file that is exactly a known set gets that set's table entry; any other the general defaults
-    if not supported_model(name, family, named=normalize(cfg.get("drafting")) == "dflash2"):     # another model: its drafting is not this choice's business (Swift, NVFP4, Qwen3.6, the Coder under Auto...)
+    if not supported_model(name, family, named=normalize(cfg.get("drafting")) == "dflash2"):     # another model: its drafting is not this choice's business (Swift, Qwen3.6, the Coder under Auto...)
         asked = normalize(cfg.get("drafting"))
         if asked == "off" or cfg.get("mtp") is False:            # no drafter for this model (its draft layer is off, or a feed model whose entry says drafter: none): say so, start none
             # "mtp": false: the server's own draft-layer step takes the layer out (and says so); "drafting": "off" alone: taken out here
@@ -1762,25 +1751,27 @@ def apply(cfg: dict[str, Any], *, klass: str = "other", data_dir: str | Path | N
         mode = "off"                                          # "Draft layer (MTP)" turned off by the person, and no drafter chosen since: no drafter
     mine = cfg.get("user_args") or []
     pinned_pack = _flag_value(mine, "--draft-model")
+    stripped = strip_mtp_flags(strip_draft_flags(args))       # (the engine arguments without either drafter's options: read by the decision and the pack choice)
     slot_drafts = slot_drafts_by_default(mode, backend=backend, archs=archs, vram_mib=vram_mib, args=args, slots=slots, split=split,
                                          drafter_here=vocab is not None and form != FORM_NONE and (_here(Path(pinned_pack)) if pinned_pack is not None else drafter_ready(data_dir, name, backend)))
     decision = decide(mode, model_name=name, family=family, data_dir=data_dir, backend=backend, archs=archs,
                       mtp_here=mtp_here, blocked=blocked_by(strip_draft_flags(args), split=split, slots=slots, named=normalize(mode) == "dflash2", backend=backend, slot_drafts=slot_drafts) or form == FORM_NONE,
-                      vocab_here=vocab is not None, args=strip_mtp_flags(strip_draft_flags(args)), vram_mib=vram_mib,
+                      vocab_here=vocab is not None, args=stripped, vram_mib=vram_mib,
                       slots_none=slots_draft_nothing(args, slots), pack=pinned_pack,     # request slots with no --batch-mtp draft nothing: say that, not "DFlash2 isn't available in this mode" (MTP slot drafts keep that line)
                       mtp_dropped=batch_mtp_dropped(args, slots, stages))                # --batch-mtp on a layer split with pipelined groups: the engine drops it, same line
     pack = None
     fallback_tuned = False                                    # the tuned pack stands in for a missing stock pack (#5810): the stock pack's conf, not the tuned pack's measured one
+    tuned_file = tuned_path(data_dir, tuned_variant(backend, name)) if data_dir else None    # (None: no data folder, so no tuned pack of the set can be the one started)
     if decision.drafter == "dflash2":
-        qualifies = tuned_applies(backend, name, archs, args=strip_mtp_flags(strip_draft_flags(args)), vram_mib=vram_mib)
+        qualifies = tuned_applies(backend, name, archs, args=stripped, vram_mib=vram_mib)
         pack = pinned_pack if pinned_pack is not None else pack_path(data_dir, engine, model_name=name, backend=backend, tuned=qualifies)
-        if pinned_pack is None and not qualifies and Path(pack) != tuned_path(data_dir, tuned_variant(backend, name)) and not pack_ready(data_dir):
+        if pinned_pack is None and not qualifies and Path(pack) != tuned_file and not pack_ready(data_dir):
             # #5810: the stock pack is the one for this start and it is not here, but the set's tuned pack is (setup fetched it for a start that held more
             # experts): the other DFlash2 pack of the set, before the MTP or no drafter (owner: the drafter stays on)
             other = pack_path(data_dir, engine, model_name=name, backend=backend, tuned=True)
-            if Path(other) == tuned_path(data_dir, tuned_variant(backend, name)):
+            if Path(other) == tuned_file:
                 pack, fallback_tuned = other, True
-        if pinned_pack is None and Path(pack) != tuned_path(data_dir, tuned_variant(backend, name)) and not pack_ready(data_dir):         # (only the tuned pack is here and this engine cannot read it: no drafter file for it)
+        if pinned_pack is None and Path(pack) != tuned_file and not pack_ready(data_dir):         # (only the tuned pack is here and this engine cannot read it: no drafter file for it)
             decision = Decision(decision.asked, "mtp", NOT_DOWNLOADED) if mtp_here is not False else Decision(decision.asked, "off", NONE_HERE)
     if decision.drafter == "off":
         cfg["args"] = strip_mtp_flags(strip_draft_flags(args))
@@ -1790,14 +1781,14 @@ def apply(cfg: dict[str, Any], *, klass: str = "other", data_dir: str | Path | N
         if cfg.get("drafting") is not None and normalize(cfg.get("drafting")) != "off" and cfg.get("mtp") is False:
             cfg["mtp"] = True                                 # an explicit drafter choice overrides an older "mtp": false
     else:
-        base = strip_mtp_flags(strip_draft_flags(args))
+        base = list(stripped)
         vocab, vocab_line = auto_vocab(cfg, args, vocab, form, data_dir)         # the person's own choice, else the computer's language, else the default
         decision.vocab = vocab_line
         flags = list(engine_flags(pack, vocab, form))
         kept_conf = _flag_value(mine, "--draft-conf")
-        tuned_conf = tuned_conf_for(backend, name) if Path(pack) == tuned_path(data_dir, tuned_variant(backend, name)) and not fallback_tuned else None     # Metal: the conf the tuned pack was measured with; CUDA / HIP: None, the backend's own conf stays
+        tuned_here = tuned_file is not None and Path(pack) == tuned_file and not fallback_tuned
+        tuned_conf = tuned_conf_for(backend, name) if tuned_here else None      # Metal: the conf the tuned pack was measured with; CUDA / HIP: None, the backend's own conf stays
         held = slots_of(base, vram_mib)
-        tuned_here = Path(pack) == tuned_path(data_dir, tuned_variant(backend, name)) and not fallback_tuned
         card_conf = big_blackwell_conf_for(backend, name, archs, vram_mib, held) if tuned_here else None      # large-VRAM Blackwell, IQ3_S, tuned pack: the measured 0.55; Strix keeps 0.35 and only widens the window
         flags[flags.index("--draft-conf") + 1] = kept_conf if kept_conf is not None else f"{tuned_conf if tuned_conf is not None else card_conf if card_conf is not None else conf_for(backend, held):g}"
         flags[flags.index("--spec") + 1] = str(window_for(backend, archs, vram_mib, held))
@@ -1885,9 +1876,6 @@ def engine_info(args: list[Any], log_text: str = "", note: str = "") -> dict[str
     """The facts of one engine start for /metrics and the apps: ``drafting`` (mtp | dflash2 | dspark | off) and ``drafting_note`` (plain words, or ""): the one drafter this
     start loads (``--draft dflash2`` without ``--mtp``, ``--draft dspark``, ``--mtp`` without ``--draft``), and why it is not the one asked for. The engine's own log wins over the choice."""
     items = [str(a) for a in args]
-    if ("--draft", "dfly") in zip(items, items[1:]):
-        disabled = ("--draft-max", "0") in zip(items, items[1:])
-        return {"drafting": "off" if disabled else "dfly", "drafting_note": ""}
     asked_dflash2 = any(items[i] == "--draft" and i + 1 < len(items) and items[i + 1] == "dflash2" for i in range(len(items)))
     asked_dspark = any(items[i] == "--draft" and i + 1 < len(items) and items[i + 1] == "dspark" for i in range(len(items)))
     fell_back = fallback_note(log_text) if asked_dflash2 else ""

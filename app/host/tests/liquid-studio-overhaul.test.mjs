@@ -385,6 +385,3 @@ test('Markdown file/path split coloring, nested step lists, hidden FolderChip af
   assert.match(mdSrc, /className="md-file__name md-file__name--btn"/);
   assert.match(read('src/styles/liquid.css'), /--st-measure:\s*88ch;/);
 });
-
-
-

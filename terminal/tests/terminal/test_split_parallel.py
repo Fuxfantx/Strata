@@ -61,14 +61,12 @@ class Base(unittest.TestCase):
         intel.start()
         self.addCleanup(intel.stop)
 
-    def profile_for(self, cfg: dict, *, parallel=None, hw=None, four_card=None) -> dict:
+    def profile_for(self, cfg: dict, *, parallel=None, hw=None) -> dict:
         """What Runner.ensure_profile saves as the launch profile's overrides for this written run config."""
         cfgfile = Path(self.home.base) / "cfg.json"
         cfgfile.write_text(json.dumps(cfg), encoding="utf-8")
         s = S.LaunchSettings(family="qwen", model="UD-Q4_K_XL", context=131072, tune="skip", parallel=parallel)
         r = Runner(s, catalog=catalog(hw or self.hw))
-        if four_card is not None:
-            r.four_card_parallel = four_card
         r.ensure_profile(cfgfile)
         prof, _rev = profiles.load(r.profile)
         return dict(prof.get("overrides") or {})
@@ -91,14 +89,6 @@ class TerminalPath(Base):
         ov = self.profile_for(split_cfg(lanes=3), parallel=3)
         self.assertNotIn("parallel", ov)
         cli._effective(split_cfg(lanes=3), {"overrides": ov}, None)
-
-    def test_the_amd_four_card_default_does_not_collide_with_the_split(self):
-        """AMD gfx1201 x4 starts the split by itself too; amd_four_card.apply put parallel=8 in the run config and the launcher mirrored it into the profile."""
-        cfg = split_cfg(lanes=8, parallel=8, exe="/e/strata-split-4-amd")
-        ov = self.profile_for(cfg, hw=HW_4XR9700, four_card=8)
-        self.assertNotIn("parallel", ov)
-        values, origins = cli._effective(cfg, {"overrides": ov}, None)
-        self.assertEqual((values["parallel"], origins["parallel"]), (8, "run_config"))
 
     def test_the_conflict_check_still_stops_a_plain_batch_config(self):
         """Only the split's run config is exempt: another config with its own --batch and a parallel override is still refused."""
@@ -658,14 +648,6 @@ class LaneClamp(Base):
         native.write_bytes(b"g")
         cfg = {"gpu": [0, 1], "split_engine": "on", "args": ["--pack", "/p", "--native", str(native), "--mtp", "/m/mtp/rt", "--max-context", "131072", "--batch", "32"]}
         d = self.stubbed(cfg, cards(2, cc=86))
-        self.assertTrue(d.use_split, d.reasons)
-        self.assertEqual(cfg["args"][cfg["args"].index("--batch") + 1], "8")
-
-    def test_the_amd_four_card_default_parallel_32_starts_with_8(self):
-        native = Path(self.home.base) / "x-00001.gguf"
-        native.write_bytes(b"g")
-        cfg = {"gpu": [0, 1, 2, 3], "parallel": 32, "args": ["--pack", "/p", "--native", str(native), "--mtp", "/m/mtp/rt", "--max-context", "131072"]}
-        d = self.stubbed(cfg, cards(4, vendor="amd", arch="gfx1201"), mode_="auto", exe="/e/strata-split-4-amd")
         self.assertTrue(d.use_split, d.reasons)
         self.assertEqual(cfg["args"][cfg["args"].index("--batch") + 1], "8")
 

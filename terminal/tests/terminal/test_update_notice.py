@@ -32,7 +32,7 @@ from strata_control import engine_component as ec, engine_update, updater  # noq
 from tests.terminal import update_fixture as fx  # noqa: E402
 from tests.terminal.launch_support import text_of  # noqa: E402
 from tests.terminal.test_launch_monitor import INFO, flat  # noqa: E402
-from tests.terminal.test_launch_tui import Base as TuiBase, make_ctx  # noqa: E402
+from tests.terminal.test_launch_tui import Base as TuiBase  # noqa: E402
 from tests.terminal.test_overview import Source, metrics  # noqa: E402
 from tests.terminal.test_updater import UpdaterCase  # noqa: E402
 

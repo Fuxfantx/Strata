@@ -28,7 +28,7 @@
      surface  — full panel or whole screen
      choreo   — multi-element sequences only (onboarding, first paint)
 
-   See docs/interaction-guidelines.md for the rules these implement. */
+   These implement the rules in the header above. */
 :root {
   --st-t-micro: 100ms;
   --st-t-control: 160ms;
@@ -732,7 +732,7 @@ html[data-window-hidden] {
   border-bottom: 0;
 }
 
-/* Accessibility correction, light only — see docs/design-system-notes.md §2.1.
+/* Accessibility correction, light only — see §2.1 of the design notes.
    The kit pairs `--st-accent-ink: #ffffff` with `--st-accent: #10b981`: 2.54:1,
    under AA for the 14px/700 labels on primary buttons and the user's chat
    bubble. Dark mode already pairs a dark ink with the accent fill, so light mode
@@ -2298,27 +2298,6 @@ textarea.st-input {
   min-width: 0;
   min-height: 0;
 }
-.contextpanel {
-  width: 100%;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  background: var(--st-surface);
-  border-left: 1px solid var(--st-line);
-  /* Stays mounted so it can animate out as well as in; visibility flips
-     discretely at the end of the close, which also keeps it out of the tab
-     order while hidden. */
-  opacity: 0;
-  visibility: hidden;
-  transition:
-    opacity var(--st-t-local) var(--st-ease-standard),
-    visibility var(--st-t-local) allow-discrete;
-}
-.chatsplit[data-context='true'] .contextpanel {
-  opacity: 1;
-  visibility: visible;
-}
 @media (prefers-reduced-motion: reduce) {
   .chatsplit {
     transition: none;
@@ -2368,44 +2347,15 @@ textarea.st-input {
 .railsection__inner {
   padding: 0 var(--st-s-4) var(--st-s-4);
 }
-/* A tool that has not been reached for is quieter than one that has. */
-.contextpanel [data-used] .small.strong {
-  color: var(--st-ink);
-}
-.contextpanel .railsection__inner > .col > .row:not([data-used]) .small.strong {
-  color: var(--st-ink-muted);
-  font-weight: 500;
-}
 @media (prefers-reduced-motion: reduce) {
   .railsection__body,
   .railsection__chev {
     transition: none;
   }
 }
-.contextpanel__head {
-  flex: none;
-}
-.contextpanel__body {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  padding: 12px;
-  gap: 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-@media (max-width: 1180px) {
-  .contextpanel {
-    width: 300px;
-  }
-}
 @media (max-width: 980px) {
   .chatsplit {
     grid-template-columns: minmax(0, 1fr);
-  }
-  .contextpanel {
-    display: none;
   }
 }
 
@@ -3692,12 +3642,6 @@ textarea.st-input {
   flex-wrap: wrap;
 }
 
-/* The rail's sections hide as a group when there is no conversation, so the
-   empty state is not competing with five cards of zeroes. */
-.contextpanel__sections[hidden] {
-  display: none;
-}
-
 /* ---- connection state ------------------------------------------------------ */
 .connbar {
   flex: none;
@@ -3945,36 +3889,6 @@ textarea.st-input {
 }
 .palette__row[data-danger] > svg {
   color: var(--st-danger-text);
-}
-
-/* ---- context rail: reference-panel weight ---------------------------------
-   The rail is a reference panel, not content. Five bordered, elevated cards
-   competed with the transcript they describe, so the rail's sections drop the
-   card chrome entirely and are separated by a hairline instead. The rule is
-   that the quietest surface should be the one you read least; here that is the
-   chrome around the figures, not the figures. */
-.contextpanel .railsection {
-  background: transparent;
-  border: 0;
-  border-top: 1px solid var(--st-line-soft);
-  border-radius: 0;
-  box-shadow: none;
-}
-.contextpanel .railsection:first-child {
-  border-top: 0;
-}
-.contextpanel .railsection__head {
-  padding: 10px 4px;
-  border-radius: var(--st-r-sm);
-}
-.contextpanel .railsection__inner {
-  padding: 0 4px 14px;
-}
-/* The panel itself keeps a surface, so the rail reads as one object rather than
-   a stack of fragments. */
-.contextpanel {
-  background: var(--st-surface);
-  border-left: 1px solid var(--st-line);
 }
 
 /* ---- regressions repaired -------------------------------------------------
@@ -4241,14 +4155,6 @@ textarea.st-input {
   flex: 1;
   min-width: 180px;
 }
-.tuning-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1.5fr) minmax(240px, 1fr);
-  gap: 32px;
-}
-.tuning-impact {
-  padding: 16px 0;
-}
 .settings-group-label {
   padding: 18px 24px 10px;
   font-size: var(--st-fs-sm);
@@ -4461,18 +4367,6 @@ textarea.st-input {
 .dialog-body > :last-child {
   margin-bottom: 0;
 }
-.dialog-body .contextpanel {
-  display: flex;
-  border: 0;
-  width: 100%;
-  position: static;
-}
-.dialog-body .contextpanel__head {
-  display: none;
-}
-.dialog-body .contextpanel__body {
-  padding: 0;
-}
 .app-recovery {
   max-width: 560px;
   margin: 12vh auto;
@@ -4483,12 +4377,6 @@ textarea.st-input {
 }
 .chatsplit[data-inline-context='true'] {
   grid-template-columns: minmax(0, 1fr) 320px;
-}
-.contextpanel {
-  display: flex;
-}
-.chatsplit:not([data-inline-context='true']) > .contextpanel {
-  display: none;
 }
 .st-msg--assistant .st-bubble {
   background: transparent;
@@ -4602,11 +4490,7 @@ textarea.st-input {
 
 }
 @media (max-width: 900px) {
-  .tuning-grid {
-  grid-template-columns: minmax(0, 1fr);
-  gap: 16px;
-}
-.overview-metrics {
+  .overview-metrics {
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 .main__body {
@@ -4865,18 +4749,8 @@ textarea.st-input {
 }
 
 }
-.chatsplit[data-inline-context='true'] .contextpanel, .dialog-body .contextpanel {
-  opacity: 1;
-  visibility: visible;
-}
 .dialog-surface {
   z-index: 1;
-}
-.dialog-body .contextpanel {
-  height: auto;
-}
-.dialog-body .contextpanel__body {
-  overflow: visible;
 }
 @media (max-width: 767px) {
   .overview-metrics {
@@ -4971,12 +4845,6 @@ textarea.config-editor.st-input {
   font-size: 24px;
   line-height: 1.25;
   margin-bottom: 12px;
-}
-.tuning-dials {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 24px;
-  margin-bottom: 24px;
 }
 .tactile-control {
   min-width: 0;
@@ -5490,7 +5358,6 @@ textarea.config-editor.st-input {
   .family-count { display: none; }
 }
 @media (max-width: 600px) {
-  .tuning-dials { grid-template-columns: minmax(0, 1fr); gap: 32px; }
   .tactile-control > .row, .dial-entry, .tactile-control > p, .batch-auto { max-width: 360px; margin-left: auto; margin-right: auto; }
   .performance-preview { padding: 20px; gap: 20px; }
   .speed-number { font-size: 24px; }
@@ -5538,14 +5405,12 @@ textarea.config-editor.st-input {
 .setup-redesign .eyebrow { margin-bottom: 0; }
 .setup-redesign .setup-headline { margin: 0; }
 @media (max-width: 767px) {
-  .main__body:has(.models-redesign) .wrap, .main__body:has(.tuning) .wrap { padding: 0 0 88px; }
+  .main__body:has(.models-redesign) .wrap { padding: 0 0 88px; }
   .setupmodal .setup-redesign .setup__inner { padding: 20px 16px; }
 }
 .dial[data-custom='true'] .dial-pointer, .dial[data-custom='true'] .dial-fill { visibility: hidden; }
 
 /* Persona review: concise surfaces, details on demand. */
-.tuning-dials { grid-template-columns: minmax(0, 1fr); gap: 20px; }
-.tuning-dials > .tactile-control { max-width: 380px; width: 100%; margin-inline: auto; }
 .batch-disclosure > summary { display: flex; flex-wrap: wrap; gap: 8px; }
 .batch-disclosure > summary .accent { margin-inline-start: auto; }
 .batch-disclosure .tactile-control { max-width: 380px; margin-inline: auto; }
@@ -5680,7 +5545,6 @@ textarea.config-editor.st-input {
 .setup-model-summary { display: flex; flex-direction: column; align-items: flex-start; gap: 16px; min-width: 0; }
 .setup-model-summary .h2 { overflow-wrap: anywhere; }
 .setup-model-actions { flex-wrap: wrap; }
-.setup-choice-panel .tuning-dials { display: block; }
 .setup-choice-panel .tactile-control { padding: 0; }
 .setup-fit-preview { display: grid; gap: 12px; width: 100%; max-width: 320px; padding: 16px 0; }
 .setup-fit-preview > strong { font-size: var(--st-fs-lg); font-variant-numeric: tabular-nums; }
@@ -5706,7 +5570,6 @@ textarea.config-editor.st-input {
 .skill-instructions { min-height: 200px; resize: vertical; line-height: 1.6; font-family: var(--st-font); }
 @media (max-width: 767px) {
   .setup-choice-panel { grid-template-columns: minmax(0, 1fr); gap: 24px; }
-  .setup-choice-panel .tuning-dials { grid-row: 1; }
   .setup-model-summary { gap: 12px; }
   .hardware-line { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px 16px; }
   .chat-toolbar { padding-inline: 16px; }
@@ -6824,81 +6687,6 @@ textarea {
    font-family:var(--st-font-mono);
    
 }
-.tuning {
-   padding-bottom:24px;
-   
-}
-
-.tune-progress {
-   text-align:center;
-   padding:10px 20px 24px;
-   
-}
-.tune-orbit {
-   width:180px;
-   height:180px;
-   margin:0 auto 20px;
-   display:grid;
-   place-items:center;
-   position:relative;
-   color:var(--st-accent-text);
-   
-}
-.tune-orbit > svg:first-child {
-   position:absolute;
-   inset:0;
-   width:100%;
-   height:100%;
-   transform:rotate(180deg);
-   
-}
-.tune-orbit circle {
-   fill:none;
-   stroke:var(--st-line);
-   stroke-width:3;
-   
-}
-.tune-orbit circle+circle {
-   stroke:var(--st-accent);
-   stroke-linecap:round;
-   transition:stroke-dasharray var(--st-t-local) var(--st-ease-standard);
-   
-}
-.tune-orbit[data-complete='true'] {
-   color:var(--st-accent-text);
-   
-}
-.tune-steps {
-   display:flex;
-   justify-content:center;
-   gap:6px;
-   margin-top:24px;
-   
-}
-.tune-steps span {
-   width:22px;
-   height:5px;
-   border-radius:2px;
-   background:var(--st-line);
-   
-}
-.tune-steps span[data-done='true'] {
-   background:var(--st-accent);
-   
-}
-
-@media(prefers-reduced-motion:reduce) {
-   .tune-orbit circle+circle {
-   transition:none;
-   
-}
- 
-}
-[data-motion='reduced'] .tune-orbit circle+circle {
-   transition:none;
-   
-}
-
 
 .request-status {
    display:inline-flex;
@@ -7035,7 +6823,7 @@ textarea {
 
 
 /* Expert chrome stays compact enough to keep multiple groups in view. */
-.tuning[data-mode='expert'], .expert-engine {
+.expert-engine {
   gap: 12px;
 }
 .expert-engine .engine-details {
@@ -7200,7 +6988,7 @@ textarea {
 .tune-step__state { font-size: var(--st-fs-xs); font-weight: 700; color: var(--st-ink-muted); }
 .tune-step[data-s="run"] .tune-step__state, .tune-step[data-s="done"] .tune-step__state { color: var(--st-accent-text); }
 .tune-live { border-left: 1px solid var(--st-line); background: var(--st-surface-2); padding: 20px; display: flex; flex-direction: column; gap: 12px; border-radius: 0 var(--st-r-md) var(--st-r-md) 0; }
-.tune-live .label, .tune-hero .label { display: block; font-size: var(--st-fs-xs); font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--st-ink-muted); }
+.tune-live .label { display: block; font-size: var(--st-fs-xs); font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--st-ink-muted); }
 .tune-live__big { font-size: var(--st-fs-display); font-weight: 900; letter-spacing: -.03em; line-height: 1; font-variant-numeric: tabular-nums; }
 .tune-live__big small { display: block; margin-top: 4px; font-size: var(--st-fs-sm); font-weight: 500; color: var(--st-ink-muted); letter-spacing: 0; }
 .tune-spark { width: 100%; height: 64px; }
@@ -7215,22 +7003,11 @@ textarea {
 .tune-live__list span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--st-ink-soft); }
 .tune-live__list b { font-variant-numeric: tabular-nums; color: var(--st-ink-muted); }
 .tune-live__list b[data-up] { color: var(--st-accent-text); }
-.tune-result { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; align-items: center; }
-.tune-hero { border-radius: var(--st-r-lg); padding: 22px; background: color-mix(in srgb, var(--st-accent) 6%, var(--st-surface)); border: 1px solid color-mix(in srgb, var(--st-accent) 28%, transparent); }
-.tune-hero__big { font-size: var(--st-fs-display); font-weight: 900; letter-spacing: -.03em; line-height: 1.1; color: var(--st-accent-text); animation: tune-pop var(--st-t-local) var(--st-ease-enter); }
-.tune-hero p { margin: 8px 0 0; }
-.tune-compare { display: flex; flex-direction: column; gap: 10px; }
-.tune-compare > div { display: grid; grid-template-columns: 64px 1fr 56px; gap: 10px; align-items: center; }
-.tune-compare b { text-align: right; font-variant-numeric: tabular-nums; }
-.tune-compare__bar { height: 12px; border-radius: var(--st-r-pill); background: var(--st-line); overflow: hidden; }
-.tune-compare__bar i { display: block; height: 100%; width: 100%; border-radius: var(--st-r-pill); background: var(--st-ink-muted); transform-origin: left center; transition: transform var(--st-t-local) var(--st-ease-standard); }
-.tune-compare > div[data-new] .tune-compare__bar i { background: var(--st-accent); }
-.tune-compare p { margin: 4px 0 0; grid-column: 1 / -1; }
 @keyframes tune-pop { 0% { transform: scale(.7); opacity: .4; } 100% { transform: scale(1); opacity: 1; } }
-@media (max-width: 720px) { .tune-run, .tune-result { grid-template-columns: 1fr; } .tune-live { border-left: 0; border-top: 1px solid var(--st-line); border-radius: 0 0 var(--st-r-md) var(--st-r-md); margin-top: 8px; } }
+@media (max-width: 720px) { .tune-run { grid-template-columns: 1fr; } .tune-live { border-left: 0; border-top: 1px solid var(--st-line); border-radius: 0 0 var(--st-r-md) var(--st-r-md); margin-top: 8px; } }
 @media (prefers-reduced-motion: reduce) {
-  .tune-step[data-s="run"] .tune-step__badge, .tune-step[data-s="run"] .tune-step__state::before, .tune-step[data-s="run"] .tune-step__badge svg, .tune-step[data-s="done"] .tune-step__badge, .tune-hero__big { animation: none !important; }
-  .tune-live__bar i, .tune-compare__bar i { transition: none; }
+  .tune-step[data-s="run"] .tune-step__badge, .tune-step[data-s="run"] .tune-step__state::before, .tune-step[data-s="run"] .tune-step__badge svg, .tune-step[data-s="done"] .tune-step__badge { animation: none !important; }
+  .tune-live__bar i { transition: none; }
 }
 
 /* ---- tool rows: compact, no dividers between them ---- */
