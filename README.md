@@ -34,7 +34,7 @@ X2 Elite Extreme laptop; treat its numbers as that machine's, not as a hardware 
 | Part | Where | What it does |
 | --- | --- | --- |
 | The engine | `port/engine/` | `strata-vk`: loading and placement, prefix reuse, sampling, the token loop, the `--serve` line protocol, `--parallel` request slots |
-| The overlay | `port/llama-overlay-vanilla/` | the 167-file tracked diff against vanilla `llama.cpp` at the pinned commit (`b12939`, commit `0df4073`): model families (`qwen35`, `qwen35moe`, `qwen4exp`, trellis packs), low-bit types and their Vulkan kernels, the MTP/NextN graft, the loader fallbacks |
+| The overlay | `port/llama-overlay-vanilla/` | the 169-file tracked diff against vanilla `llama.cpp` at the pinned commit (`b12939`, commit `0df4073`): model families (`qwen35`, `qwen4exp`, trellis packs), low-bit types and their Vulkan kernels, the MTP/NextN graft, the loader fallbacks |
 | CPU and GPU in one build | same build | the Vulkan backend and the CPU backend (with the repack kernels) are both in `strata-vk`, so either can be selected with `--gpu`, and `test-backend-ops` can compare them |
 | The picture encoder | `port/engine/strata-vision.cpp` | `strata-vision`: llama.cpp's mtmd on an mmproj file, speaking the front end's `ENC <image> <out>` line and writing the `.sve` record the engine reads; CPU or Vulkan, chosen with `--gpu` |
 | Tools | `port/tools/` | fetch and build scripts, the measurement harnesses, the gates (`check-encoding.py`, `audit-docs.py`, `check-pin.py`) |

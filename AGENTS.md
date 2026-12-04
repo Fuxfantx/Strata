@@ -12,8 +12,9 @@ none of it runs on an Adreno GPU. What this branch carries:
   wired to the families this branch can actually run.
 
 The public model families here are **Qwen3.8-Flash-Next** (ISTA-DASLab, Unsloth, Swift 1.5, the Coder, Gyro) and
-**Qwen3.6-35B-A3B** (and upstream's Ornith-1.5-35B-A3B variant); `terminal/setup.py` also carries the Edge0 packs and
-the signed feed's models. Ask `python terminal/setup.py --check --yes` what this PC can run, and
+**Qwen4-35B-A3B** (Unsloth, `qwen4exp`); `terminal/setup.py` also carries the Edge0 packs and
+the signed feed's models. The dense `qwen35` path is kept for Ternary Bonsai 2.5 / 2; the old `qwen35moe` path and
+Ornith-1.5 are retired. Ask `python terminal/setup.py --check --yes` what this PC can run, and
 `python terminal/setup.py --help` for the flags. NVIDIA-only, AMD/HIP, SYCL/Intel and Mac/Metal code paths do not
 exist in this branch, and the two upstream families Inkling-2-Mini and Hy4-Flash are not carried here.
 

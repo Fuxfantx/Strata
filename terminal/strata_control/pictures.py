@@ -79,7 +79,7 @@ QWEN = Projector("mmproj-Qwen3.8-Flash-Next-BF16.gguf", 907543008, "b1a822597028
 SWIFT = Projector("mmproj-Swift-Qwen3.8-Flash-Next-BF16.gguf", 907543520, "cd1140f4abba943ce8d9fa92fed8407e389954d26907efde7b72153c75bd8a60",
                   "ukisai/Swift-1.5-Qwen3.8-Flash-Next-GSQ-RCO-GGUF", "99bb8f7f95c7aa7b24a36a7786a4f657b30f5d3d")
 #: The families whose weights are a GGUF shard set read by the Flash-Next engine: the original, its Coder, Unsloth's and Gyro's files all use the
-#: original's picture reader. The own-path families - Qwen3.6/Ornith (qwen35moe), Ternary Bonsai (qwen35), Hy4 (hy_v4_flash) - and DeepSeek
+#: original's picture reader. The own-path families - Qwen4 (qwen4exp), Ternary Bonsai (qwen35), Hy4 (hy_v4_flash) - and DeepSeek
 #: (its own picture tower) are not handled here: their readers are pinned per release in setup.py, or, for Hy4, not shipped at all.
 PROJECTOR_BY_FAMILY = {"qwen": QWEN, "coder": QWEN, "unsloth": QWEN, "gyro": QWEN, "swift": SWIFT}
 FAMILIES = tuple(PROJECTOR_BY_FAMILY)
@@ -107,7 +107,7 @@ def family_of(cfg: dict, gguf: Path | None, asked: str | None = None) -> str | N
     arch = str(cfg.get("arch") or "").strip().lower()
     if arch and arch != "qwen4exp":
         # The two pinned readers here are the Flash-Next families' (architecture qwen4exp).  An own-path family has its own
-        # reader, pinned per release beside its weights - Qwen3.6/Ornith (qwen35moe), Ternary Bonsai (qwen35) - and the Hy4
+        # reader, pinned per release beside its weights - Qwen4 (qwen4exp), Ternary Bonsai (qwen35) - and the Hy4
         # pack ships none (hy_v4_flash), so pairing any of them with a Flash-Next reader would be the wrong file.  A config
         # with no arch (an older install) still goes by its names below.
         return None
@@ -115,7 +115,7 @@ def family_of(cfg: dict, gguf: Path | None, asked: str | None = None) -> str | N
     from strata_control import retired
     if retired.config_reason(cfg) or any("deepseek" in n for n in names):      # never a DeepSeek config (retired.py)
         return None
-    if any(n.startswith("qwen3.6") or "qwen3.6-35b" in n or n.startswith("ornith-1.5") for n in names):      # Ornith-1.5-35B-A3B (#7134): the Qwen3.6 engine path, its own picture file in setup
+    if any(n.startswith("qwen4") or "qwen4-35b" in n for n in names):      # Qwen4: its own picture file in setup
         return None
     if any(n.startswith("swift") for n in names):
         return "swift"

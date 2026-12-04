@@ -29,8 +29,9 @@ set(LLAMA_CORE_SOURCES
     llama-kv-cache-dsv4.cpp
     llama-memory.cpp
     llama-moe-cache.cpp
-    engram-compressed.cpp
             llama-ple-disk.cpp
+    engram-compressed.cpp
+    vendor/miniz/miniz_tinfl.c
     llama-memory-hybrid.cpp
     llama-memory-hybrid-iswa.cpp
     llama-memory-hybrid-idx.cpp
@@ -44,9 +45,6 @@ set(LLAMA_CORE_SOURCES
     llama-vocab.cpp
     unicode-data.cpp
     unicode.cpp
-    # Inflate only: the container reader needs tinfl, not the zlib/tdef/zip surface of miniz.  Two files plus the
-    # common header; Python's stdlib zlib does the one-time compression in engram-pack.py.
-    vendor/miniz/miniz_tinfl.c
 )
 
 add_library(llama

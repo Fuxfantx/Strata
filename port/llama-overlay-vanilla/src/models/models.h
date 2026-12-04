@@ -703,8 +703,6 @@ struct llama_model_qwen3vlmoe : public llama_model_base {
         graph(const llm_graph_params & params);
     };
 
-    // if false, the derived model does not use the LM head and builds its own output
-    virtual bool has_lm_head() const { return true; }
     std::unique_ptr<llm_graph_context> build_arch_graph(const llm_graph_params & params) const override;
 };
 
@@ -2580,10 +2578,88 @@ struct llama_model_hy_v4 : public llama_model_base {
 };
 
 // hy_v4 iHC, gated MLA and sinks, with sparse and sliding-window layers, sandwich norms and latent routed experts
+// the Engram file reader, defined in hy-v4-flash.cpp
+struct hy4c_engram_file {
+    struct reader;
+};
+
 struct llama_model_hy_v4_flash : public llama_model_base {
     llama_model_hy_v4_flash(const struct llama_model_params & params) : llama_model_base(params) {}
     void load_arch_hparams(llama_model_loader & ml) override;
     void load_arch_tensors(llama_model_loader & ml) override;
+    // the per-tier expert tables, read from the pack's expert split (hy4c: this port keeps the tiers)
+    void load_hy4c_tiers(llama_model_loader & ml);
+    std::vector<std::vector<int32_t>> hy4c_tier_of_global;
+    std::vector<int64_t>              hy4c_tier_counts;
+    // [block * 3 + tier][global id] = the row of that tier's stack that holds the expert, or -1.  The stacks follow
+    // the pack's split lists, which are ordered by heat and are not sorted by id, so this is a position in the list
+    // and not the rank of the id.
+    std::vector<std::vector<int32_t>> hy4c_tier_row;
+    std::vector<std::vector<int32_t>> hy4c_expert_slot;
+    std::vector<std::vector<int32_t>> hy4c_expert_perm;
+    std::vector<int32_t> hy4c_tier_local_table(uint32_t il, int tier) const;
+    std::vector<float>   hy4c_tier_mask_table(uint32_t il, int tier) const;
+    // the routed stacks are stored per tier, so the loader asks this class the same questions the fork's class
+    // answered: how many tiers, which enums, how many experts in each
+    int  expert_tiers() const { return 3; }
+    void expert_tier_enums(int t, llm_tensor & gate, llm_tensor & up, llm_tensor & down) const {
+        static const llm_tensor G[3] = { LLM_TENSOR_FFN_GATE_EXPS_HOT, LLM_TENSOR_FFN_GATE_EXPS_WARM, LLM_TENSOR_FFN_GATE_EXPS_COLD };
+        static const llm_tensor U[3] = { LLM_TENSOR_FFN_UP_EXPS_HOT,   LLM_TENSOR_FFN_UP_EXPS_WARM,   LLM_TENSOR_FFN_UP_EXPS_COLD };
+        static const llm_tensor Dn[3] = { LLM_TENSOR_FFN_DOWN_EXPS_HOT, LLM_TENSOR_FFN_DOWN_EXPS_WARM, LLM_TENSOR_FFN_DOWN_EXPS_COLD };
+        gate = G[t]; up = U[t]; down = Dn[t];
+    }
+    int64_t expert_tier_count(int t, uint32_t il) const {
+        static const int64_t N[3] = { 160, 96, 256 };
+        if ((int64_t) il >= (int64_t) hparams.n_layer()) {
+            return t == 0 ? 512 : 0;   // the draft block carries a single 512-expert hot stack
+        }
+        if (hy4c_tier_counts.size() == 3) {
+            return hy4c_tier_counts[(size_t) t];
+        }
+        return N[t];
+    }
+    int64_t expert_in_embd() const {
+        return hparams.n_expert_latent > 0 ? (int64_t) hparams.n_expert_latent : (int64_t) hparams.n_embd;
+    }
+    // [layer][tier*3 + kind], kind 0 gate 1 up 2 down; the graph reads them to build the tiered MoE
+    std::vector<std::array<ggml_tensor *, 9>> hy4c_expert_stacks;
+    // Engram: the companion shard, the per-layer hash parameters and the tier offsets the reader needs
+    mutable std::vector<int32_t> engram_layer_list;
+    mutable std::string hy4c_companion;
+    mutable std::vector<uint64_t> hy4c_ple_multipliers;
+    mutable std::vector<uint32_t> hy4c_ple_head_vocab;
+    mutable std::vector<uint32_t> hy4c_ple_head_off;
+    mutable int hy4c_ple_ngram = 0;
+    mutable int hy4c_ple_heads = 0;
+    mutable llama_token hy4c_engram_pad = 0;
+    struct hy4c_engram_state {
+        bool ready = false;
+        bool io_tried = false;
+        ggml_type type[4] = { GGML_TYPE_F32, GGML_TYPE_F32, GGML_TYPE_F32, GGML_TYPE_F32 };
+        uint64_t off_index = 0;
+        uint64_t off_table[4] = { 0, 0, 0, 0 };
+        uint64_t rows[4] = { 0, 0, 0, 0 };
+        size_t   row_bytes[4] = { 0, 0, 0, 0 };
+        std::shared_ptr<hy4c_engram_file::reader> io;
+        FILE * fp = nullptr;
+    } mutable hy4c_engram;
+    bool hy4c_engram_resolve(llama_model_loader & ml) const;
+    bool hy4c_engram_read(size_t offset, void * dst, size_t n) const;
+    bool hy4c_engram_rows(int layer_slot, const std::vector<llama_token> & tokens,
+                          const std::vector<llama_token> & prev, std::vector<float> & out) const;
+    const std::vector<int32_t> & hy4c_engram_layers() const { return engram_layer_list; }
+    ggml_tensor * hy4c_tier_stack(uint32_t il, int t, int kind) const {
+        if (il >= hy4c_expert_stacks.size()) {
+            return nullptr;
+        }
+        return hy4c_expert_stacks[il][(size_t) (t * 3 + kind)];
+    }
+    void hy4c_on_expert_stack(uint32_t il, int tier, int kind, ggml_tensor * t) {
+        if (hy4c_expert_stacks.size() <= il) {
+            hy4c_expert_stacks.resize(il + 1);
+        }
+        hy4c_expert_stacks[il][(size_t) (tier * 3 + kind)] = t;
+    }
     uint32_t graph_nodes_per_tensor() const override { return 32; }
 
     // -1 when the layer has no Engram module, else its index among the Engram layers
@@ -3082,13 +3158,15 @@ struct llama_model_qwen35 : public llama_model_base {
         graph_mtp(const llm_graph_params & params);
     };
 
-    // if false, the derived model does not use the LM head and builds its own output
-    virtual bool has_lm_head() const { return true; }
     std::unique_ptr<llm_graph_context> build_arch_graph(const llm_graph_params & params) const override;
 };
 
-// joint decision head of clef, on top of the final hidden states of a backbone evaluated without memory
-struct llama_clef_head {
+// Qwen3.5 backbone evaluated without memory, with a joint decision head on top of its hidden states
+struct llama_model_clef : public llama_model_qwen35 {
+    llama_model_clef(const struct llama_model_params & params) : llama_model_qwen35(params) {}
+    void load_arch_hparams(llama_model_loader & ml) override;
+    void load_arch_tensors(llama_model_loader & ml) override;
+
     struct attn {
         ggml_tensor * wq = nullptr;
         ggml_tensor * bq = nullptr;
@@ -3137,43 +3215,18 @@ struct llama_clef_head {
     ggml_tensor * proj_option_context  = nullptr;
     ggml_tensor * proj_option_lexical  = nullptr;
     ggml_tensor * scales               = nullptr; // prior scale, joint scale, residual gate
-    ggml_tensor * type_embd            = nullptr;
     ggml_tensor * scorer               = nullptr;
     ggml_tensor * scorer_b             = nullptr;
     ggml_tensor * scorer_out           = nullptr;
     ggml_tensor * scorer_out_b         = nullptr;
-    ggml_tensor * output_lexical       = nullptr;
 
     class input_decision;
-
-    void load_hparams(llama_model_loader & ml, llama_hparams & hparams);
-    void load_tensors(llama_model_loader & ml, llama_model_base & model);
-
-    // causal mask by batch order, for the attention layers of the backbone
-    static llm_graph_input_attn_no_cache * build_attn_inp_causal(const llm_graph_context & ctx);
-
-    // hidden: [n_embd, n_tokens]
-    // set res->t_embd_span to the score of each span, see llama_batch_ext_set_pool_span_type()
-    // returns [1, n_tokens], unused without spans
-    ggml_tensor * build(const llm_graph_context & ctx, ggml_tensor * hidden) const;
-
-private:
-    ggml_tensor * build_head_norm(const llm_graph_context & ctx, ggml_tensor * cur, const norm & n) const;
-    ggml_tensor * build_head_attn(const llm_graph_context & ctx, ggml_tensor * q, ggml_tensor * kv, const attn & a, ggml_tensor * kq_mask = nullptr) const;
-    ggml_tensor * build_head_ffn (const llm_graph_context & ctx, ggml_tensor * cur, const head_layer & layer) const;
-};
-
-// Qwen3.5 backbone evaluated without memory, with a joint decision head on top of its hidden states
-struct llama_model_clef : public llama_model_qwen35 {
-    llama_model_clef(const struct llama_model_params & params) : llama_model_qwen35(params) {}
-    void load_arch_hparams(llama_model_loader & ml) override;
-    void load_arch_tensors(llama_model_loader & ml) override;
-
-    llama_clef_head head;
 
     struct graph : public llm_build_delta_net_base {
         graph(const llm_graph_params & params);
     private:
+        llm_graph_input_attn_no_cache * build_attn_inp_causal();
+
         ggml_tensor * build_layer_attn(
         llm_graph_input_attn_no_cache * inp_attn,
                     ggml_tensor * cur,
@@ -3184,26 +3237,18 @@ struct llama_model_clef : public llama_model_qwen35 {
                     ggml_tensor * cur,
                             int   il);
 
+        // hidden: [n_embd, n_tokens], returns one score per option: [1, n_options]
+        ggml_tensor * build_head(
+                    ggml_tensor * hidden,
+                 input_decision * inp);
+
+        ggml_tensor * build_head_norm(ggml_tensor * cur, const norm & n);
+        ggml_tensor * build_head_attn(ggml_tensor * q, ggml_tensor * kv, const attn & a, ggml_tensor * kq_mask = nullptr);
+        ggml_tensor * build_head_ffn (ggml_tensor * cur, const head_layer & layer);
+
         const llama_model_clef & model;
     };
 
-    bool has_lm_head() const override { return false; }
-    std::unique_ptr<llm_graph_context> build_arch_graph(const llm_graph_params & params) const override;
-};
-
-// Qwen3-Omni thinker (Qwen3 MoE) backbone evaluated without memory, with the clef decision head
-struct llama_model_clef_omni : public llama_model_qwen3vlmoe {
-    llama_model_clef_omni(const struct llama_model_params & params) : llama_model_qwen3vlmoe(params) {}
-    void load_arch_hparams(llama_model_loader & ml) override;
-    void load_arch_tensors(llama_model_loader & ml) override;
-
-    llama_clef_head head;
-
-    struct graph : public llm_graph_context {
-        graph(const llm_graph_params & params);
-    };
-
-    bool has_lm_head() const override { return false; }
     std::unique_ptr<llm_graph_context> build_arch_graph(const llm_graph_params & params) const override;
 };
 
@@ -3326,49 +3371,6 @@ struct llama_model_qwen4exp : public llama_model_base {
 
     // MTP draft head: one QSA block after the trunk, fed by the trunk's hc-wide residual
     struct graph_mtp : public graph {
-        graph_mtp(const llm_graph_params & params);
-    };
-
-    std::unique_ptr<llm_graph_context> build_arch_graph(const llm_graph_params & params) const override;
-};
-
-struct llama_model_qwen35moe : public llama_model_base {
-    llama_model_qwen35moe(const struct llama_model_params & params) : llama_model_base(params) {}
-    void load_arch_hparams(llama_model_loader & ml) override;
-    void load_arch_tensors(llama_model_loader & ml) override;
-    uint32_t graph_nodes_per_tensor() const override { return 32; }
-
-    struct graph : public llm_build_delta_net_base {
-        graph(const llm_graph_params & params);
-    private:
-        ggml_tensor * build_layer_attn(
-        llm_graph_input_attn_kv * inp_attn,
-                    ggml_tensor * cur,
-                    ggml_tensor * inp_pos,
-                            int   il);
-
-        ggml_tensor * build_layer_attn_linear(
-             llm_graph_input_rs * inp,
-                    ggml_tensor * cur,
-                            int   il);
-
-        ggml_tensor * build_layer_ffn(
-                    ggml_tensor * cur,
-                            int   il);
-
-        ggml_tensor * build_norm_gated(
-                    ggml_tensor * input,
-                    ggml_tensor * weights,
-                    ggml_tensor * gate,
-                            int   layer);
-
-        // returns pair of qkv, z
-        std::pair<ggml_tensor *, ggml_tensor *> build_qkvz(
-                    ggml_tensor * input,
-                            int   il);
-    };
-
-    struct graph_mtp : public llm_graph_context {
         graph_mtp(const llm_graph_params & params);
     };
 
@@ -3727,125 +3729,4 @@ struct llama_model_domyn_edge : public llama_model_base {
     std::unique_ptr<llm_graph_context> build_arch_graph(const llm_graph_params & params) const override;
 };
 
-// Hy4-Flash (hy_v4_flash) is a variant of the Hy4 family this tree already implements as hy_v4: same MLA
-// decomposition, hyper-connections and block layout, with the differences handled as overrides as they are found.
-struct engram_compressed;
 
-struct llama_model_hy4flash : public llama_model_hy_v4
-{
-    llama_model_hy4flash(const struct llama_model_params & params) : llama_model_hy_v4(params) {}
-
-    // hot / warm / cold routed stacks, and the latent width they read
-    int  expert_tiers() const override { return 3; }
-    uint32_t tensor_layers() const override { return hparams.n_layer_all; }
-    bool     block_has_hc(uint32_t il) const override { return il < hparams.n_layer(); }
-
-    void expert_tier_enums(int t, llm_tensor & gate, llm_tensor & up, llm_tensor & down) const override {
-        static const llm_tensor G[3] = { LLM_TENSOR_FFN_GATE_EXPS_HOT, LLM_TENSOR_FFN_GATE_EXPS_WARM, LLM_TENSOR_FFN_GATE_EXPS_COLD };
-        static const llm_tensor U[3] = { LLM_TENSOR_FFN_UP_EXPS_HOT,   LLM_TENSOR_FFN_UP_EXPS_WARM,   LLM_TENSOR_FFN_UP_EXPS_COLD };
-        static const llm_tensor D[3] = { LLM_TENSOR_FFN_DOWN_EXPS_HOT, LLM_TENSOR_FFN_DOWN_EXPS_WARM, LLM_TENSOR_FFN_DOWN_EXPS_COLD };
-        gate = G[t]; up = U[t]; down = D[t];
-    }
-
-    int64_t expert_tier_count(int t, uint32_t il) const override {
-        static const int64_t N[3] = { 160, 96, 256 };
-        // the MTP block carries a single 512-expert hot stack
-        if ((int64_t) il >= (int64_t) hparams.n_layer()) {
-            return t == 0 ? 512 : 0;   // 0 skips the tier
-        }
-        // a pack whose split differs from the reference one says so in its tier offsets
-        if (tier_counts.size() == 3) {
-            return tier_counts[(size_t) t];
-        }
-        return N[t];
-    }
-
-    int64_t expert_in_embd() const override {
-        return hparams.n_expert_latent > 0 ? (int64_t) hparams.n_expert_latent : (int64_t) hparams.n_embd;
-    }
-
-    void load_arch_hparams(llama_model_loader & ml) override;
-    void load_arch_tensors(llama_model_loader & ml) override;
-
-    std::vector<int32_t> engram_layer_list;   // the blocks that carry the Engram group (ple.layers)
-
-    // per block, the tier that owns each global expert id (0 hot, 1 warm, 2 cold; -1 = unknown)
-    std::vector<std::vector<int32_t>> tier_of_global;
-
-    // experts per decoder block in each tier, read from the pack's split when it is not the reference one
-    std::vector<int64_t> tier_counts;
-
-    // The opt-in expert plan, one entry per block (empty = the pack's own mapping).  A permutation is the identity
-    // when empty; a slot table is "use the pack's order" when empty.  Neither copies a weight: the graph gathers the
-    // router rows and the tier tables are rebuilt, so the tables stay 512 ints per layer.
-    std::vector<std::vector<int32_t>> expert_perm;
-    std::vector<std::vector<int32_t>> expert_slot;
-    const std::vector<int32_t> * expert_perm_table(uint32_t il) const override {
-        return il < expert_perm.size() && !expert_perm[il].empty() ? &expert_perm[il] : nullptr;
-    }
-    const std::vector<int32_t> * expert_slot_table(uint32_t il) const override {
-        return il < expert_slot.size() && !expert_slot[il].empty() ? &expert_slot[il] : nullptr;
-    }
-
-    // the tables the tier dispatch feeds to the graph, for one block and one tier: the index of that global expert
-    // inside the tier (0 when the expert is not in it, where the mask is 0 and the product does not contribute)
-    // per block: the gate / up / down stack of each tier, in the order the table callbacks use (0 hot, 1 warm, 2 cold)
-    std::vector<std::array<std::array<ggml_tensor *, 3>, 3>> tier_stacks;
-
-    std::vector<int32_t> tier_local_table(uint32_t il, int tier) const override;
-    std::vector<float>   tier_mask_table (uint32_t il, int tier) const override;
-
-    // STRATA_VK_EXPERT_PLAN: apply the resolved expert remap to the tier tables after they are read and verified.
-    // Throws on a malformed explicit line; a wildcard retier applies where the pack's tier widths match.
-    void apply_expert_plan();
-
-    // The Engram tables live in the companion pack.  These members hold where each one starts and how wide its rows are,
-    // plus the PLE parameters the hash needs; they are filled once, from a const method.
-    struct engram_file {
-        // The direct-I/O ring the rows are read through; defined in hy4flash.cpp.  It owns one unbuffered handle and a
-        // small page ring, so the shard never enters the page cache and the read-ahead stays bounded.
-        struct reader;
-
-        mutable FILE * fp   = nullptr;
-        size_t   off_index  = 0;
-        size_t   off_table[4] = { 0, 0, 0, 0 };
-        size_t   row_bytes[4] = { 0, 0, 0, 0 };
-        size_t   rows[4]      = { 0, 0, 0, 0 };
-        ggml_type type[4]   = { GGML_TYPE_F32, GGML_TYPE_F32, GGML_TYPE_F32, GGML_TYPE_F32 };
-        bool     ready      = false;
-        bool     io_tried   = false;   // the --ple-io choice has been resolved once
-        std::shared_ptr<reader> io;    // null: buffered stdio, the fallback
-        std::shared_ptr<engram_compressed> z;   // block-compressed companion: rows and index go through it
-    };
-
-    mutable engram_file      engram;
-    mutable int32_t          ple_ngram  = 3;
-    mutable int32_t          ple_heads  = 8;
-    mutable int32_t          engram_pad = 0;
-    mutable std::vector<uint64_t> ple_multipliers;
-    mutable std::vector<uint32_t> ple_head_off;
-    mutable std::vector<uint32_t> ple_head_vocab;
-    mutable std::string      companion;
-
-    const std::string & companion_path() const { return companion; }
-    bool engram_resolve(llama_model_loader & ml) const;
-
-    // one layer's contribution for these tokens: sixteen columns of ninety-six values, i.e. a 1536-wide row per token
-    uint32_t engram_n_prev() const override { return ple_ngram > 1 ? (uint32_t) ple_ngram - 1 : 0; }
-    bool engram_rows(int layer_slot, const std::vector<llama_token> & tokens,
-                     const std::vector<llama_token> & prev, std::vector<float> & out) const override;
-
-    const std::vector<int32_t> & engram_layers() const override { return engram_layer_list; }
-    bool engram_read(size_t offset, void * dst, size_t n) const;
-
-    ggml_tensor * tier_stack(uint32_t il, int tier, int kind) const override {
-        return il < tier_stacks.size() ? tier_stacks[il][tier][kind] : nullptr;
-    }
-
-    void on_expert_stack(uint32_t il, int tier, int kind, ggml_tensor * t) override {
-        if (il < tier_stacks.size()) {
-            tier_stacks[il][tier][kind] = t;
-        }
-    }
-
-};

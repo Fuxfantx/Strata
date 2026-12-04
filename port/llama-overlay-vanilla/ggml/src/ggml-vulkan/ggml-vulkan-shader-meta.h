@@ -41,7 +41,8 @@ inline const vk_shader_meta g_vk_shader_meta[] = {
     { "mul_mat_vec_hy4c_id",     1u << 4,                 true  },
     // Decode matvec for the same four code types: A/S/C/B are read and D (binding 4) is written, scalars from the
     // parameter block.  Declared before "mul_mat" so this family is never taken for the push-constant matvec one.
-    { "mul_mat_vec_hy4c",        1u << 4,                 true  },
+    { "mul_mat_hy4c_cm",         1u << 4,                 true  },
+{ "mul_mat_vec_hy4c",        1u << 4,                 true  },
     // Attention matvec variants: the reduced push-constant structs they carry are written into the block too.
     { "mul_mat_vec_nc",  1u << 2,                 true  },
     { "mul_mat_vec_p021", 1u << 2,                true  },

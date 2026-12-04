@@ -31,8 +31,6 @@ const char * const kIgnoredValueFlags[] = {
     // entry because an unknown bare flag is already ignored without consuming anything.
     "--conversation-cache-slots", "--pool-cores", "--peer-device", "--vram-segment-mib",
     "--expert-profile-save", "--expert-profile-save-every",
-    // consumed only so their values cannot be read as the model path; neither is implemented here.
-    "--pcie-mode", "--spec-min-p",
 };
 
 bool is_ignored_value_flag(const std::string & a) {
@@ -60,8 +58,6 @@ void print_help() {
                 "\n"
                 "model and context:\n"
                 "  --native FILE            GGUF model (positional FILE also works)\n"
-                "  --ple-gguf FILE          the PLE/Engram table beside the model (a GGUF or a .engram block container);\n"
-                "                           it replaces a PLE-only split shard\n"
                 "  --pack DIR               latent pack directory beside --native\n"
                 "  --max-context N / -c N   context size (default 32768)\n"
                 "  --prefill N              prefill chunk (default 1024)\n"
@@ -92,14 +88,11 @@ void print_help() {
                 "  --expert-cache auto|MiB  expert residency ceiling (the cache is bypassed on a tiered pack)\n"
                 "  --resident-budget-gib N  cap the automatic expert cache (0 = no extra cap)\n"
                 "  --vram-reserve-mib N     keep N MiB more VRAM free in the automatic cache\n"
-                "  --ram-budget-mib N       whole-process RAM cap; an explicit budget wins over every reservation,\n"
-                "                           is not re-derived, and fails the load if the process crosses it\n"
-                "                           (STRATA_VK_RAM_BUDGET_SOFT=1 logs the overrun instead)\n"
-                "  --ram-budget-gib N       the same in GiB (STRATA_VK_RAM_BUDGET_MIB is the environment spelling)\n"
-                "  --ram-reserve-mib N      when no budget is declared, keep N MiB free (default 2048; the budget is\n"
-                "                           free RAM less this reserve, re-read as tokens run)\n"
                 "  --expert-profile FILE    pack ranking used to choose resident experts\n"
                 "  --latent-device          keep latent expert blobs in device memory\n"
+                "  --ple-gguf FILE          explicit PLE/Engram sidecar beside the model (a GGUF or an .engram\n"
+                "                           block container); defaults to the sibling shard\n"
+                "  --ple-io direct|ram      how the PLE rows are read (default direct)\n"
                 "\n"
                 "speculation:\n"
                 "  --mtp MTP.gguf           draft from a trained nextn head (optional: a pack with its own nextn block\n"
@@ -143,14 +136,6 @@ std::vector<llama_token> parse_ids(const std::string & s) {
 Options parse_args(int argc, char ** argv) {
     Options o;
     if (const char * cap = std::getenv("STRATA_VK_PERF_CAP")) { parse_int(cap, o.perf_cap); o.perf_cap = std::max(1, std::min(100, o.perf_cap)); }
-    if (const char * ram = std::getenv("STRATA_VK_RAM_BUDGET_MIB")) {
-        int mib = 0;
-        if (parse_int(ram, mib) && mib >= 0) o.ram_budget_mib = (size_t) mib;
-    }
-    if (const char * reserve = std::getenv("STRATA_VK_RAM_RESERVE_MIB")) {
-        int mib = 0;
-        if (parse_int(reserve, mib) && mib >= 0) o.ram_reserve_mib = (size_t) mib;
-    }
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
         std::string inline_value;
@@ -180,6 +165,7 @@ Options parse_args(int argc, char ** argv) {
         else if (a == "--version" || a == "-v") { o.version = true; }
         else if (a == "--geometry") { o.geometry = true; }
         else if (a == "--detok") { o.detok = true; }
+        else if (a == "--score") { o.score = true; }
         else if (a == "--npu-probe") { o.npu_probe = true; }
         else if (a == "--ppl") { if (take()) o.ppl = v; }
         else if (a == "--ppl-chunk") { if (take()) parse_int(v, o.ppl_chunk); }
@@ -277,6 +263,7 @@ Options parse_args(int argc, char ** argv) {
         else if (a == "--ple-gguf") { if (take()) o.ple_gguf = v; }
         else if (a == "--ple-io") { if (take()) { o.ple_io = v; o.ple_io_set = true; } }
         else if (a == "--pcie-frac") { double d = 0.0; if (take() && parse_double(v, d)) o.pcie_frac = d; }
+        else if (a == "--pcie-mode") { if (take()) o.pcie_mode = v; }
         else if (a == "--pool-workers") { int n = 0; if (take() && parse_int(v, n)) o.pool_workers = n; }
         else if (a == "--cpu-moe" || a == "--resident-experts") { o.cpu_moe = true; }
         else if (a == "--n-cpu-moe") { if (take()) parse_int(v, o.n_cpu_moe); }

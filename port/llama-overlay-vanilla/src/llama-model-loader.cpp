@@ -822,27 +822,16 @@ llama_model_loader::llama_model_loader(
         size_t n_skipped = 0;
         size_t n_backbone_files = 1;
         int n_backbone_tensors = gguf_get_n_tensors(metadata);
-        const bool ple_external = std::getenv("STRATA_PLE_FILE") != nullptr;
         for (size_t idx = 1; idx < paths.size(); idx++) {
             const char * fname_split = paths[idx].c_str();
-            if (idx < n_backbone) {
+            if (skip_shard_order_validation && idx < n_backbone) {
                 FILE * f = ggml_fopen(fname_split, "rb");
-                if (f == nullptr && ple_external) {
-                    // A PLE-only shard may have been replaced by the external table named on the command line.  The
-                    // graph gets the table from STRATA_PLE_FILE, so the backbone does not need this file.
-                    LLAMA_LOG_INFO("%s: GGUF split %s is absent and STRATA_PLE_FILE is set; the PLE table comes from the sidecar\n",
-                                   __func__, fname_split);
-                    n_skipped++;
-                    continue;
-                }
-                if (f == nullptr && skip_shard_order_validation) {
+                if (f == nullptr) {
                     LLAMA_LOG_INFO("%s: GGUF split %s not found, assuming it only holds the per-layer embedding table\n", __func__, fname_split);
                     n_skipped++;
                     continue;
                 }
-                if (f != nullptr) {
-                    fclose(f);
-                }
+                fclose(f);
             }
             ctx = nullptr; // still owned by contexts, not set by gguf on failure
             struct gguf_init_params split_params = {
@@ -1008,7 +997,7 @@ llama_model_loader::llama_model_loader(
     // Only an architecture that builds an appended nextn block can use the head: grafting tensors no builder asks
     // for would fail the "wrong number of tensors" check at the end of loading.  The architectures this pin has an MTP
     // block for are the ones common/speculative.cpp drives; a pack for any other grammar is refused here instead.
-    const bool mtp_block_supported = arch_name == "qwen35" || arch_name == "qwen35moe" ||
+    const bool mtp_block_supported = arch_name == "qwen35" ||
                                      arch_name == "gemma4" || arch_name == "step35" ||
                                      arch_name == "qwen4exp";
     if (!mtp_path.empty() && !mtp_block_supported) {
@@ -1928,7 +1917,7 @@ struct ggml_tensor * llama_model_loader::create_tensor(
                     LLAMA_LOG_DEBUG("tensor %s (%zu MiB %s) buffer type overridden to %s\n",
                             tensor_name.c_str(),
                             ggml_nbytes(t_meta) / 1024 / 1024, ggml_type_name(t_meta->type),
-                            buft ? ggml_backend_buft_name(buft) : "none");
+                            ggml_backend_buft_name(buft));
                     break;
                 }
             }
@@ -2122,8 +2111,9 @@ void llama_model_loader::done_getting_tensors(bool partial) const {
         throw std::runtime_error(format("%s: too many tensors created; expected %lld, got %lld", __func__,
                                         (long long) n_expected, (long long) n_created_own));
     }
-    // n_created also counts the latent pack's D/U/labels/blob tensors; n_created_own is the comparison that matters.
-    // A second raw-count check would reject every latent pack (skeleton 1079 + 48*4 pack tensors).
+    if (n_created > n_tensors) {
+        throw std::runtime_error(format("%s: too many tensors created; expected %d, got %d", __func__, n_tensors, n_created));
+    }
     if (n_created_own < n_expected && getenv("STRATA_HY4_TRACE") != nullptr) {
         // which names the model never asked for: the file's map minus the tensors that exist in the contexts
         std::set<std::string> created;

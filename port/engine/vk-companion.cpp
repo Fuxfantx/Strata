@@ -29,16 +29,30 @@ namespace strata {
 
 namespace {
 
-// One F32 array from the base header; false when absent or another type.
+// One codebook array from the base header: F32, or the native-int8 form the new packs carry (`ARRAY[i8]`, values in
+// [-127, 127]).  Both are widened to f32 here; the int8 path is the one an int8 LUT kernel will read directly later.
+// hy4-quant-freeze: the i8 branch is what lets a pack store integer levels without a codebook-format key.
 bool base_codebook(gguf_context * g, const char * key, std::vector<float> & out) {
     const int64_t id = gguf_find_key(g, key);
-    if (id < 0 || gguf_get_kv_type(g, id) != GGUF_TYPE_ARRAY || gguf_get_arr_type(g, id) != GGUF_TYPE_FLOAT32) {
+    if (id < 0 || gguf_get_kv_type(g, id) != GGUF_TYPE_ARRAY) {
         return false;
     }
     const size_t n = gguf_get_arr_n(g, id);
-    const float * p = (const float *) gguf_get_arr_data(g, id);
-    out.assign(p, p + n);
-    return true;
+    const auto at = gguf_get_arr_type(g, id);
+    if (at == GGUF_TYPE_FLOAT32) {
+        const float * p = (const float *) gguf_get_arr_data(g, id);
+        out.assign(p, p + n);
+        return true;
+    }
+    if (at == GGUF_TYPE_INT8) {
+        const int8_t * p = (const int8_t *) gguf_get_arr_data(g, id);
+        out.assign(n, 0.0f);
+        for (size_t i = 0; i < n; ++i) {
+            out[i] = (float) p[i];
+        }
+        return true;
+    }
+    return false;
 }
 
 bool is_hy4c(ggml_type t) {

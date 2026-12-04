@@ -1,7 +1,5 @@
 #version 450
 
-#extension GL_EXT_shader_8bit_storage : require
-
 #include "types.glsl"
 #include "generic_unary_head.glsl"
 
@@ -58,9 +56,7 @@ void main() {
     if (idx + (num_iter-1)*num_threads < p.ne) {
         [[unroll]] for (uint i = 0; i < num_iter; ++i) {
 
-#if defined(DATA_A_F8_E4M3)
-            data_d[d_off + idx] = D_TYPE(e4m3_to_fp32(data_a[a_off + idx]));
-#elif defined(DATA_A_BF16)
+#if defined(DATA_A_BF16)
             data_d[d_off + idx] = D_TYPE(bf16_to_fp32(uint32_t(data_a[a_off + idx])));
 #elif defined(DATA_D_BF16)
             float f = float(data_a[a_off + idx]);
@@ -78,9 +74,7 @@ void main() {
                 continue;
             }
 
-#if defined(DATA_A_F8_E4M3)
-            data_d[d_off + idx] = D_TYPE(e4m3_to_fp32(data_a[a_off + idx]));
-#elif defined(DATA_A_BF16)
+#if defined(DATA_A_BF16)
             data_d[d_off + idx] = D_TYPE(bf16_to_fp32(uint32_t(data_a[a_off + idx])));
 #elif defined(DATA_D_BF16)
             float f = float(data_a[a_off + idx]);

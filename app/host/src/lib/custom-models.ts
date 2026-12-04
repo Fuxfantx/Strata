@@ -21,21 +21,20 @@ export interface CustomRow {
 }
 
 /** The display groups the Models screen shows (native-catalog.ts), by the id of the group. */
-export type CustomGroup = 'qwen3.8' | 'qwen3.6' | 'ornith';
+export type CustomGroup = 'qwen3.8' | 'qwen4';
 
 /** Which display group a setup family belongs to; undefined for a family Strata does not run as a custom build. */
 export function customGroupOf(baseFamily: string | undefined | null): CustomGroup | undefined {
   const f = String(baseFamily ?? '').toLowerCase();
   if (!f) return undefined;
-  if (/ornith/.test(f)) return 'ornith';
-  if (/qwen3[._-]?6|35b[-_]?a3b/.test(f)) return 'qwen3.6';
+  if (/qwen4|35b[-_]?a3b/.test(f)) return 'qwen4';
   if (['qwen', 'swift', 'coder', 'unsloth', 'gyro', 'qwen3.8'].includes(f)) return 'qwen3.8';
   return undefined;
 }
 
 /** The file types each display group's engine reads as a custom build. */
 export const CUSTOM_FILE_TYPES: Record<CustomGroup, readonly ('gguf' | 'strata')[]> = {
-  'qwen3.8': ['gguf'], 'qwen3.6': ['gguf'], ornith: ['gguf'],
+  'qwen3.8': ['gguf'], 'qwen4': ['gguf'],
 };
 
 /** A name for the person to read: printable characters only, no path separators, one line, at most `max` characters. */
@@ -87,13 +86,13 @@ export function customVersion<T extends NativeSize & { sourceFamily?: string }>(
 
 /**
  * The display groups with every installed custom build added to its parent model, after the official builds. Groups are never changed in place.
- * A custom build whose family is not one Strata runs is left out; a group that has no entry yet (Ornith with nothing offered) is made.
+ * A custom build whose family is not one Strata runs is left out; a group that has no entry yet is made.
  */
 export function withCustomBuilds<S extends NativeSize & { sourceFamily?: string }, G extends { family: string; title: string; sizes: S[]; images?: boolean; about?: string; experimental?: boolean }>(groups: G[], rows: readonly CustomRow[] | null | undefined): G[] {
   const custom = (rows ?? []).filter(r => r?.custom === true && typeof r.model === 'string' && r.model);
   if (!custom.length) return groups;
   const out = groups.map(g => ({ ...g, sizes: [...g.sizes] }));
-  const TITLES: Record<CustomGroup, string> = { 'qwen3.8': 'Qwen3.8-Flash-Next', 'qwen3.6': 'Qwen3.6-35B-A3B', ornith: 'Ornith-1.5-35B-A3B' };
+  const TITLES: Record<CustomGroup, string> = { 'qwen3.8': 'Qwen3.8-Flash-Next', 'qwen4': 'Qwen4-35B-A3B' };
   for (const row of custom) {
     const group = customGroupOf(row.base_family);
     if (!group || out.some(g => g.sizes.some(s => s.id === row.model))) continue;

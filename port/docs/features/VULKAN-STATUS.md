@@ -45,7 +45,9 @@ Measured on this machine:
 | `test-backend-ops -o MUL_MAT_ID -b Vulkan0 -p ptq1_0` | 1/1 passed |
 | `strata-vk --native Ternary-Bonsai-25-PTQ1_0.gguf --tokens 9707 --n 1 --max-context 1024 --kv f16` | exit 0, token `6253` |
 
-## Qwen3.6-35B-A3B, Q4_0 weights
+## Qwen3.6-35B-A3B, Q4_0 weights (historical; qwen35moe removed)
+
+This section is kept as the measurement record of a pack this build no longer loads; Qwen4-35B-A3B has not been measured here.
 
 **L2.** Q4_0 is in `non_lut_quant_types` and has the quantised matmul and per-expert pipelines. The 35A3 pack loads and
 decodes on the Vulkan device; see the measurement section below for the exact run.

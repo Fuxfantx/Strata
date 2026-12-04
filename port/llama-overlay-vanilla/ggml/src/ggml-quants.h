@@ -125,21 +125,6 @@ GGML_API void    ggml_vec_dot_csq4   (int n, float * GGML_RESTRICT s, size_t bs,
 GGML_API void    ggml_vec_dot_vq4_128(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc);
 GGML_API void    ggml_vec_dot_vq4_64 (int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc);
 
-// Integer (Q8_1) prototype: the inner product is int8 x int8.  The scalar dots use the Vulkan DP4A affine identity
-// over the f32 codebook's first two entries; the vector dots use an int8 copy of the table.  A match with the float
-// dot needs a codebook that is affine (scalar) or exactly the int8 copy (vector), so these are prototype kernels.
-GGML_API void    ggml_vec_dot_csq8_q8_1   (int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc);
-GGML_API void    ggml_vec_dot_csq4_q8_1   (int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc);
-GGML_API void    ggml_vec_dot_vq4_128_q8_1(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc);
-GGML_API void    ggml_vec_dot_vq4_64_q8_1 (int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc);
-
-// Explicit integer codebooks: mask bit i installs table i in the set_codebooks order (0 csq8, 1 csq4, 2 vq4_128,
-// 3 vq4_64) with level = scales[i] * table[i].  A scalar table replaces the affine line.  Call after
-// ggml_hy4c_set_codebooks(); clearing a vector bit falls back to the normalized f32 table, while the scalar
-// bits select the affine f32 line.
-GGML_API void    ggml_hy4c_set_int_codebooks(const int8_t * csq8, const int8_t * csq4, const int8_t * vq4_128,
-                                             const int8_t * vq4_64, const float * scales, int mask);
-
 // The codebooks belong to the model rather than to the block, so the loader hands them over once before any tensor of
 // these types is dequantised.  Sizes are 8, 4, 128*4 and 64*4 floats.
 GGML_API void    ggml_hy4c_set_codebooks(const float * csq8, const float * csq4, const float * vq4_128, const float * vq4_64);
@@ -156,6 +141,12 @@ typedef struct ggml_hy4c_scale_info {
 } ggml_hy4c_scale_info;
 
 GGML_API const float * ggml_hy4c_codebook(int which);
+GGML_API const int8_t * ggml_hy4c_codebook_i8(int which);
+GGML_API void ggml_vec_dot_csq8_q8_0   (int n, float * s, size_t bs, const void * vx, size_t bx, const void * vy, size_t by, int nrc);
+GGML_API void ggml_vec_dot_csq4_q8_0   (int n, float * s, size_t bs, const void * vx, size_t bx, const void * vy, size_t by, int nrc);
+GGML_API void ggml_vec_dot_vq4_128_q8_0(int n, float * s, size_t bs, const void * vx, size_t bx, const void * vy, size_t by, int nrc);
+GGML_API void ggml_vec_dot_vq4_64_q8_0 (int n, float * s, size_t bs, const void * vx, size_t bx, const void * vy, size_t by, int nrc);
+GGML_API bool           ggml_hy4c_codebook_i8_exact(void);
 GGML_API bool          ggml_hy4c_scale_binding(const void * codes, const float ** scales, size_t * n_blocks,
                                               size_t * nb_row, size_t * blk_bytes);
 GGML_API bool          ggml_hy4c_scale_binding_name(const char * name, const float ** scales, size_t * n_blocks,

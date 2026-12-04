@@ -117,9 +117,8 @@ HF_REVISIONS = {
     "ukisai/Swift-1.5-Qwen3.8-Flash-Next-GSQ-RCO-GGUF": "99bb8f7f95c7aa7b24a36a7786a4f657b30f5d3d",   # 2026-10-07 (adds IQ3_S)
     "ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-Coder-GGUF": "bba88856f8c3c0c9e40e45f82d05e228b814ac43",  # 2026-10-19 (the new expert-pruned shard 1)
     "unsloth/Qwen3.8-Flash-Next-GGUF": "38bb39ee97821de2c9009abb7e93950eec396e66",                   # 2026-09-30
-    "unsloth/Qwen3.6-35B-A3B-MTP-GGUF": "5bc3e238d916f48a861bac2f8a1990a0e9b7e98d",                  # 2026-10-12
+        "unsloth/Qwen4-35B-A3B-GGUF": "85a51187d937d87d799be9a10fa30732ee31432c",                        # 2026-12-04
     "agentionai/Qwen3.8-Flash-Next-Gyro-GGUF": "1ada08422e404aca51ab9df665f089f34c419c6b",           # 2026-10-13
-    "ornith-ai/Ornith-1.5-35B-A3B-GGUF": "12393612fd4f730ff5aadc23e9b8f9648aa49ceb",                 # 2026-08-24
     "prism-ml/Ternary-Bonsai-2.5-27B-GGUF": "28a7093cc25bc151cc2b284c5570f12ce343fdcf",              # 2026-11-24 (the 2.5 release, its -mtp files)
     "prism-ml/Ternary-Bonsai-2-27B-gguf": "839bd57023c1558945afea70a74fa83c054f35f9",                 # 2026-09-16 (the Bonsai 2 release; this repo has no -mtp files)
 }
@@ -838,27 +837,16 @@ FAMILIES = {
                         "https://huggingface.co/agentionai/Qwen3.8-Flash-Next-Gyro-GGUF"},
 }
 MMPROJ = "mmproj-Qwen3.8-Flash-Next-BF16.gguf"
-# Qwen3.6-35B-A3B (GGUF architecture qwen35moe), Unsloth's GGUFs with the MTP block: a family with an engine path of its
-# own (src/qwen35; `strata` switches to it from the file's architecture).  No pack, no expert profile, no separate MTP
-# draft layer: the engine reads the GGUF as it is, keeps every expert it can in VRAM and computes the rest on the CPU
-# (the hybrid mode), and drafts with the file's own MTP block.  Not in FAMILIES (whose entries are Flash-Next files with
-# packs): OWN_PATH_FAMILIES, offered in the same menu and installed by install_own_path.  NVIDIA (CUDA) and AMD (HIP)
-# only: the Intel Arc (SYCL) engine refuses it.
-QWEN36_FILES = {
-    "Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf": (22853663008, "55983c5a75a1ab969824077b3bb3de4146e82a9234072b48ad4e8f92ad3fe9f1"),
-    "Qwen3.6-35B-A3B-UD-Q6_K_XL.gguf": (32611711264, "35fce994cd36104a7dc1bd8a4bdf13778145664c00fdef6773aebc9246e5019c"),
-    "Qwen3.6-35B-A3B-Q8_0.gguf": (37801097504, "c1283d8b80c3e38b2735ddbc9766d3b3126f44d6c484be419d4e101d09a76131"),
-    "mmproj-F16.gguf": (899283584, "71f3cbc1f7cc0f30d09d41cfa924c0060827ebc33bf15ace7e86661e856f0160"),
-}
-# Ornith-1.5-35B-A3B, Ornith AI's GGUFs with the MTP block: the same architecture (qwen35moe), tensor layout, tokenizer and MTP block as
-# Qwen3.6-35B-A3B, so the engine path, the flags and the tuning rules above are used as they are (strata_control/ornith_types.py).  The BF16
-# GGUF is not offered: this engine path has no BF16 row.
-ORNITH_FILES = {
-    "Ornith-1.5-35B-Q4_K_M.gguf": (21713463040, "42739874cc2ccfdb8523b23fbe52e29b2a7555c8176737ca9ca0b5d59859d41f"),
-    "Ornith-1.5-35B-Q5_K_M.gguf": (25347532544, "91df97de5845100e850b4b5ec5ff35695382020b880fad6f7f51787b3a953bd0"),
-    "Ornith-1.5-35B-Q6_K.gguf": (29208731392, "15d4658bbfc9c6034621729c15bbb50662c82b32a7ddd9624a1e545a74bdbb4b"),
-    "Ornith-1.5-35B-Q8_0.gguf": (37802149280, "de46c4baf4b4dd85ea438bb0f757f21c38841a353506579979bba114311658c3"),
-    "mmproj-Ornith-1.5-35B-BF16.gguf": (902822240, "1921a36a85aee56cd2abd27f46701802c9d85a33474792e600df6c3b282a135d"),
+# Qwen4-35B-A3B (Unsloth GGUF architecture qwen4exp): two shards per size and the MTP block inside every quant.
+# The replacement of the Qwen3.6 installer path; the old qwen35moe family is no longer offered.
+QWEN4_FILES = {
+    "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf": (24719106144, "c70ce391c1a6bb464837e52c5c5648292cb48b7ab38fb01b2238ed0676b97cb8"),
+    "Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf": (11520258240, "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4"),
+    "Qwen4-35B-A3B-UD-Q6_K_XL-00001-of-00002.gguf": (30450999392, "078773c03d4bbedf5461189204de507bb064c3b6e4cfab6b5b3a24a6d53e7b8d"),
+    "Qwen4-35B-A3B-UD-Q6_K_XL-00002-of-00002.gguf": (21760487616, "537fac733dd303202d4d13e517fd27eb0726b4e6452a45ae6540fa5db067ba0e"),
+    "Qwen4-35B-A3B-Q8_0-00001-of-00002.gguf": (38232743776, "f39d36937454185d1b29cd90efba3a00ab83ff99e21dccd63df153948a8909f8"),
+    "Qwen4-35B-A3B-Q8_0-00002-of-00002.gguf": (21760487616, "537fac733dd303202d4d13e517fd27eb0726b4e6452a45ae6540fa5db067ba0e"),
+    "mmproj-F16.gguf": (899283200, "3805de49141d2695d7d399ec67766b9f9d9b5f7b00050c1f3e78b3793be77ac6"),
 }
 # Ternary Bonsai (PrismML): a 27B dense Qwen3.5 hybrid (GGUF architecture qwen35) in ternary weights.  Two releases,
 # each with a PTQ1_0 file (1.76 bits/weight, the smaller/faster one on the cards PrismML measured) and a Q2_0 file
@@ -883,49 +871,28 @@ BONSAI2_FILES = {
     "Ternary-Bonsai-2-27B-mmproj-Q8_0.gguf": (629246976, "6807ede61d570bb86ba34b756a0fa109edc33668604de867c6ea6d8f1d631903"),
 }
 OWN_PATH_FAMILIES = {
-    "qwen36": {"title": "Qwen3.6-35B-A3B", "by": "Qwen; GGUFs with the MTP layer by Unsloth", "arch": "qwen35moe",
-               "about": "35B mixture of experts with 3B active (256 experts, top-8): a smaller cousin of "
-                        "Qwen3.8-Flash-Next with the same tokenizer",
-               "hf": hf("unsloth/Qwen3.6-35B-A3B-MTP-GGUF"), "file": "Qwen3.6-35B-A3B-{q}.gguf", "tag": "qwen36-",
-               "mmproj_hf": hf("unsloth/Qwen3.6-35B-A3B-MTP-GGUF"), "mmproj": "mmproj-F16.gguf",
-               "name": "qwen3.6-35b-a3b", "license": "Apache 2.0: https://huggingface.co/Qwen/Qwen3.6-35B-A3B",
-               # RAM: the engine keeps a copy of every expert in RAM when they do not all fit in VRAM (the hybrid mode),
-               # so the file's size plus room for the OS and the rest (measured: UD-Q4_K_XL on a 46 GB PC with a 12 GB
-               # card, 18.75 GiB of experts pinned)
-               "models": {"UD-Q4_K_XL": {"about": "4-bit (Unsloth Dynamic), the smallest", "ram_gb": 32},
-                          "UD-Q6_K_XL": {"about": "6-bit (Unsloth Dynamic), closer to the full model", "ram_gb": 44},
-                          "Q8_0": {"about": "8-bit, the closest to the full model", "ram_gb": 52}},
-               "sha256": QWEN36_FILES,
-               # the engine's KV cache per context token: 10 attention layers + the MTP block, 2 KV heads x 256, K and
-               # V in fp32 (strata-q36)
-               "kv_bytes_per_token": 11 * 2 * 256 * 2 * 4,
-               "mtp": 2,                     # drafts per step (greedy requests): measured best on the R9700
-               # pictures: Unsloth's mmproj (the same projector family as Flash-Next's: qwen3vl_merger) through
-               # strata-vision; a parallel slot's session: its KV cache (kv_bytes_per_token) and the recurrent state of
-               # the 30 GDN layers (state_gb)
-               "vision": True, "state_gb": 0.07},
-    # Ornith-1.5-35B-A3B: the same engine path as qwen36 above (identical architecture, tensor layout, tokenizer and MTP
-    # block), so the KV, MTP and picture figures are the same; only the files, the names and the RAM figures are its own.
-    "ornith": {"title": "Ornith-1.5-35B-A3B", "by": "Ornith AI; GGUFs with the MTP layer", "arch": "qwen35moe",
-               "about": "35B mixture of experts with 3B active (256 experts, top-8): the same architecture and tokenizer "
-                        "as Qwen3.6-35B-A3B",
-               "hf": hf("ornith-ai/Ornith-1.5-35B-A3B-GGUF"), "file": "Ornith-1.5-35B-{q}.gguf", "tag": "ornith-1.5-35b-a3b-",
-               "mmproj_hf": hf("ornith-ai/Ornith-1.5-35B-A3B-GGUF"), "mmproj": "mmproj-Ornith-1.5-35B-BF16.gguf",
-               "name": "ornith-1.5-35b-a3b",
-               "license": "MIT: https://huggingface.co/ornith-ai/Ornith-1.5-35B-A3B/blob/main/LICENSE",
-               # RAM: the same hybrid rule as qwen36 (a copy of every expert stays in RAM when they do not all fit in
-               # VRAM), so the figure is the file's download size
-               "models": {"Q4_K_M": {"about": "4-bit, the smallest", "ram_gb": 21.7},
-                          "Q5_K_M": {"about": "5-bit", "ram_gb": 25.3},
-                          "Q6_K": {"about": "6-bit, closer to the full model", "ram_gb": 29.2},
-                          "Q8_0": {"about": "8-bit, the closest to the full model", "ram_gb": 37.8}},
-               "sha256": ORNITH_FILES,
-               # the engine's KV cache per context token: the same 10 attention layers + the MTP block, 2 KV heads x 256,
-               # K and V in fp32 (strata-q36)
-               "kv_bytes_per_token": 11 * 2 * 256 * 2 * 4,
-               "mtp": 2,                     # drafts per step: the same MTP block as qwen36
-               "vision": True, "state_gb": 0.07}
-}
+    "qwen4": {"title": "Qwen4-35B-A3B", "by": "Qwen; GGUFs with the MTP layer by Unsloth", "arch": "qwen4exp",
+               "about": "35B mixture of experts with 3B active, a 1M-token context and Qwen4's Engram n-gram table: "
+                        "the Qwen4 architecture in Unsloth's dynamic GGUF sizes",
+               "hf": hf("unsloth/Qwen4-35B-A3B-GGUF"), "tag": "qwen4-",
+               "mmproj_hf": hf("unsloth/Qwen4-35B-A3B-GGUF"), "mmproj": "mmproj-F16.gguf",
+               "name": "qwen4-35b-a3b", "license": "Apache 2.0: https://huggingface.co/Qwen/Qwen4-35B-A3B",
+               "models": {
+                   "UD-Q4_K_XL": {"about": "4-bit (Unsloth Dynamic), the smallest", "ram_gb": 40,
+                                  "files": ["UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+                                            "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf"]},
+                   "UD-Q6_K_XL": {"about": "6-bit (Unsloth Dynamic), closer to the full model", "ram_gb": 56,
+                                  "files": ["UD-Q6_K_XL/Qwen4-35B-A3B-UD-Q6_K_XL-00001-of-00002.gguf",
+                                            "UD-Q6_K_XL/Qwen4-35B-A3B-UD-Q6_K_XL-00002-of-00002.gguf"]},
+                   "Q8_0": {"about": "8-bit, the closest to the full model", "ram_gb": 64,
+                            "files": ["Q8_0/Qwen4-35B-A3B-Q8_0-00001-of-00002.gguf",
+                                      "Q8_0/Qwen4-35B-A3B-Q8_0-00002-of-00002.gguf"]},
+               },
+               "sha256": QWEN4_FILES,
+               "kv": "engine", "vision": True, "default_context": 262144, "context_limit": 1048576,
+               "contexts": [32768, 65536, 131072, 262144, 524288, 1048576],
+               "file": "{q}/Qwen4-35B-A3B-{q}-0000{i}-of-00002.gguf"},
+        }
 # Edge0 145B / 120B: a **directory pack**, not one GGUF (port/docs/features/LATENT-MOE.md).  The engine reads it with
 # `--pack <folder> --native <folder>/model-skeleton.gguf` and the pack's own files behind it, so the front end's model
 # concept - a folder plus a native file - already fits; what is new is that the files of one model are a set to download
@@ -1181,8 +1148,7 @@ REPO_PINS = {
     "ukisai/Swift-1.5-Qwen3.8-Flash-Next-GSQ-RCO-GGUF": SWIFT_FILES,
     "ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-Coder-GGUF": CODER_FILES,
     UNSLOTH_REPO: {**UNSLOTH_V31_SHARDS, **UNSLOTH_SHARDS, **UNSLOTH_IQ4_XS_SHARDS, **UNSLOTH_BIG_SHARDS},
-    "unsloth/Qwen3.6-35B-A3B-MTP-GGUF": QWEN36_FILES,
-    "ornith-ai/Ornith-1.5-35B-A3B-GGUF": ORNITH_FILES,
+    "unsloth/Qwen4-35B-A3B-GGUF": QWEN4_FILES,
     BONSAI25_REPO: BONSAI25_FILES,
     BONSAI2_REPO: BONSAI2_FILES,
     "agentionai/Qwen3.8-Flash-Next-Gyro-GGUF": GYRO_FILES,
@@ -7748,8 +7714,11 @@ def feed_models_setup(feed: str | None = None, fetch: bool = True) -> None:
         feed_models.apply(_SetupTables(), loaded.models, feed_engine_families())
 
 
-def own_path_contexts() -> list:
-    """The context sizes the own-path menu offers: up to the model's trained 262,144 (no rope scaling on this path yet)."""
+def own_path_contexts(fam: dict | None = None) -> list:
+    """The context sizes the own-path menu offers: the family's own list, else up to the 262,144 the shared path is
+    documented for (no rope scaling on this path yet)."""
+    if fam and fam.get("contexts"):
+        return list(fam["contexts"])
     return [c for c in CONTEXTS if c <= 262144]
 
 
@@ -7760,17 +7729,28 @@ def own_path_context(fam: dict, vram_gb: float, model: str | None = None) -> int
     if fam.get("default_context"):
         return int(fam["default_context"])
     from strata_control import own_path_fit
-    return own_path_fit.recommended(own_path_fit.inputs(fam.get("name"), model), vram_gb, own_path_contexts())
+    return own_path_fit.recommended(own_path_fit.inputs(fam.get("name"), model), vram_gb, own_path_contexts(fam))
 
 
 def own_path_context_warning(fam: dict, model: str, vram_gb: float, ctx: int) -> str | None:
     """The sentence said when the chosen context does not fit the card (#5715); None when it fits or cannot be said."""
     from strata_control import own_path_fit
-    return own_path_fit.warning(own_path_fit.inputs(fam.get("name"), model), vram_gb, ctx, own_path_contexts())
+    return own_path_fit.warning(own_path_fit.inputs(fam.get("name"), model), vram_gb, ctx, own_path_contexts(fam))
+
+
+def own_path_parts(fam: dict, model: str) -> list[str]:
+    """Every published shard of one size, as repository-relative paths."""
+    named = (fam.get("models", {}).get(model) or {}).get("files")
+    if named:
+        return [str(p) for p in named]
+    return [own_path_file(fam, model)]
 
 
 def own_path_file(fam: dict, model: str) -> str:
-    """The published weight file of one size: the size's own name, else the family's `{q}` pattern."""
+    """The local first weight file of one size: the size's first shard, else the family's `{q}` pattern."""
+    named = (fam.get("models", {}).get(model) or {}).get("files")
+    if named:
+        return str(named[0]).rpartition("/")[2]
     named = (fam.get("models", {}).get(model) or {}).get("file")
     return str(named) if named else fam["file"].format(q=model)
 
@@ -7781,8 +7761,8 @@ def own_path_mmproj(fam: dict, model: str) -> str | None:
 
 
 def own_path_model_size(fam: dict, model: str) -> int:
-    """The pinned byte size of one size's weight file."""
-    return fam["sha256"][own_path_file(fam, model)][0]
+    """The pinned byte size of one size's weight files (all shards)."""
+    return sum(fam["sha256"][Path(part).name][0] for part in own_path_parts(fam, model))
 
 
 def own_path_reader_size(fam: dict, model: str) -> int | None:
@@ -8111,7 +8091,7 @@ def install_own_path(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
     if a.context:
         ctx = a.context
     else:
-        ctxs = own_path_contexts()                     # the model's trained length; no rope scaling on this path yet
+        ctxs = own_path_contexts(fam)                  # the family's trained lengths; no rope scaling on this path yet
         say()
         if fam.get("kv_bytes_per_token"):
             say("  Context length = how much text the model can see at once. Its cache takes "
@@ -8122,9 +8102,10 @@ def install_own_path(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
             say(f"  {i}) {c // 1024}K tokens" + ("   (recommended for your GPU)" if c == rec_ctx else ""))
         ctx = ctxs[int(ask("Context?", [str(i) for i in range(1, len(ctxs) + 1)], str(ctxs.index(rec_ctx) + 1),
                            a.yes)) - 1]
-    if ctx > 262144:
-        warn(f"{ctx // 1024}K is past {fam['title']}'s trained 262,144 positions and this engine path has no rope "
-             "scaling yet: kept as you chose, but answers past 256K are untested")
+    context_limit = int(fam.get("context_limit", 262144))
+    if ctx > context_limit:
+        warn(f"{ctx // 1024}K is past {fam['title']}'s trained {context_limit:,} positions and this engine path has no "
+             "rope scaling yet: kept as you chose, but answers past that length are untested")
     too_big = own_path_context_warning(fam, model, float(gpu.get("vram_gb", 0.0)), ctx)
     if too_big:                                        # #5715: said before the start; the choice is kept (recommend, never force)
         warn(too_big)
@@ -8160,7 +8141,8 @@ def install_own_path(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
         if a.kv and kv is None:
             warn(f"--kv {a.kv} is a Flash-Next memory format: {fam['title']} takes fp32, fp16, fp8 or fp4 - kept at its default (fp32)")
     folder = Path(a.gguf_dir) if a.gguf_dir else Path(a.models_dir) / tag
-    published = own_path_file(fam, model)             # the published file's name: its pinned size and SHA-256
+    parts = own_path_parts(fam, model)
+    published = own_path_file(fam, model)             # the first shard's local name; the engine follows the split
     gguf = folder / published
     if _OWN_FIRST is not None and _OWN_FIRST.parent == folder and _OWN_FIRST.is_file():
         gguf = _OWN_FIRST                              # a custom build: the file the person picked, though the published one may be in the same folder
@@ -8197,13 +8179,15 @@ def install_own_path(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
     ok("engine: the engine component (looked up when the model loads)" if CONTROL else f"engine: {eng / EXE}")
 
     step(5, f"downloading {fam['title']} {model}")
-    if have(gguf):
-        ok(f"{gguf.name} already downloaded")
-    else:
-        if a.gguf_dir:
-            fail(f"{gguf} is missing", f"put {gguf.name} in {folder}, or drop --gguf-dir to download it")
-        download(fam["hf"] + gguf.name, gguf)
-    verify_sha256(gguf, *fam["sha256"][published], own=bool(a.gguf_dir))
+    for part in parts:
+        local = folder / Path(part).name
+        if have(local):
+            ok(f"{local.name} already downloaded")
+        else:
+            if a.gguf_dir:
+                fail(f"{local} is missing", f"put {local.name} in {folder}, or drop --gguf-dir to download it")
+            download(fam["hf"] + part, local)
+        verify_sha256(local, *fam["sha256"][local.name], own=bool(a.gguf_dir))
     ok(f"model file: {gguf}")
     mmproj = None
     reader_name = own_path_mmproj(fam, model)
@@ -8533,8 +8517,8 @@ def main() -> int:
             fail(f"{FEED_UNAVAILABLE[_peek('--family')]['title']} is {FEED_UNAVAILABLE[_peek('--family')]['reason']}")
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--family", choices=list(FAMILIES) + list(PREVIEW_FAMILIES) + list(PACK_FAMILIES),
-                    help="qwen = Qwen3.8-Flash-Next, swift = Swift 1.5, qwen36 = Qwen3.6-35B-A3B (pictures with --vision, "
-                         "several requests at once with --parallel), ornith = Ornith-1.5-35B-A3B (the same engine path; Q4_K_M / Q5_K_M / Q6_K / Q8_0)")
+                    help="qwen = Qwen3.8-Flash-Next, swift = Swift 1.5, qwen4 = Qwen4-35B-A3B (pictures with --vision, "
+                         "several requests at once with --parallel)")
     ap.add_argument("--model", type=model_alias, choices=list(dict.fromkeys([*MODELS, *(m for f in PREVIEW_FAMILIES.values()
                                                                        for m in f["models"])])))
     ap.add_argument("--context", type=int)
@@ -8652,8 +8636,8 @@ def main() -> int:
                     help="VRAM in MiB the engine leaves free for other programs (a game, another model; the engine's "
                          "default: 700); the expert cache takes that much less")
     ap.add_argument("--peer-reserve-mib", type=int, metavar="N",
-                    help="Qwen3.6-35B-A3B on two GPUs (--gpus): VRAM in MiB the second-card expert tier (--peer-device) "
-                         "leaves free there (the engine's default: 600)")
+                    help="older own-path models on two GPUs (--gpus): VRAM in MiB reserved for the second-card expert tier "
+                         "(the engine's default: 600)")
     ap.add_argument("--mtp", choices=["on", "off"],
                     help="the draft layer (MTP): off starts the model without it, which frees about 1 GB of graphics memory "
                          "for the expert cache and takes less RAM, at the price of speed; it is kept in the run config "

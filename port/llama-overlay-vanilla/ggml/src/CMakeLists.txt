@@ -594,13 +594,14 @@ endif()
 
 # CPU, Vulkan and the optional Hexagon host backend are the carried backends.  The other source trees are pruned from
 # the vendored tree (fetch-llama.ps1); reject their options instead of add_subdirectory() on a missing directory.
-foreach(_pruned_backend GGML_BLAS GGML_CANN GGML_CUDA GGML_ET GGML_HIP GGML_HRX GGML_METAL GGML_MUSA GGML_RPC GGML_SYCL
+foreach(_pruned_backend GGML_BLAS GGML_CANN GGML_CUDA GGML_ET GGML_HIP GGML_METAL GGML_MUSA GGML_RPC GGML_SYCL
                          GGML_VIRTGPU GGML_WEBGPU GGML_ZDNN GGML_OPENCL GGML_ZENDNN GGML_OPENVINO)
     if (${_pruned_backend})
         message(FATAL_ERROR "ggml: ${_pruned_backend}=ON is not carried by this branch (its backend tree is pruned)")
     endif()
 endforeach()
 unset(_pruned_backend)
+
 ggml_add_backend(Vulkan)
 ggml_add_backend(Hexagon)
 

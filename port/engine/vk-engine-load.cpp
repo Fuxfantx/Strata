@@ -33,9 +33,6 @@ namespace strata {
 
 namespace {
 
-constexpr size_t kGiB = 1024ull * 1024ull * 1024ull;
-constexpr size_t kMib = 1024ull * 1024ull;
-
 std::string read_text_file(const std::string & path) {
     std::string out;
     FILE * f = std::fopen(path.c_str(), "rb");
@@ -63,31 +60,6 @@ size_t file_size_or_zero(const std::string & path) {
     return ec ? 0 : (size_t) sz;
 }
 
-// A latent pack's weights are not inside the skeleton GGUF: the expert blobs live in experts.bin, the D/U pair in
-// latent_dense_q8/q4.bin and the n-gram table in ple-fp8.gguf.  ModelFacts only knows the skeleton, so without this
-// the memory budget sees a 5.6 GiB model and plans the wrong placement (the PLE table is not resident, but the experts
-// and D/U are).  These are file sizes, not model claims; the loader checks the same files when it maps them.
-void fill_latent_pack_facts(Options & opt) {
-    if (opt.pack.empty()) {
-        return;
-    }
-    const size_t experts = file_size_or_zero(opt.pack + "/experts.bin");
-    size_t du = file_size_or_zero(opt.pack + "/latent_dense_q8.bin");
-    if (du == 0) {
-        du = file_size_or_zero(opt.pack + "/latent_dense_q4.bin");
-    }
-    const size_t ple = file_size_or_zero(opt.pack + "/ple-fp8.gguf");
-    if (experts > 0) {
-        opt.expert_bytes = experts;
-    }
-    if (du > 0) {
-        opt.dense_bytes += du;
-    }
-    if (ple > 0) {
-        opt.disk_bytes = ple;
-    }
-}
-
 }  // namespace
 
 void log_pack_plan(const Options & opt) {
@@ -112,7 +84,7 @@ void log_pack_plan(const Options & opt) {
     if (experts_bytes && layers && experts) { blob = experts_bytes / (size_t) (layers * experts); }
 
     const size_t skeleton = file_size_or_zero(dir + "/model-skeleton.gguf");
-    const size_t ple      = file_size_or_zero(dir + "/ple-fp8.gguf");
+    const size_t ple      = file_size_or_zero(opt.ple_gguf.empty() ? dir + "/ple-fp8.gguf" : opt.ple_gguf);
     const size_t profile  = file_size_or_zero(dir + "/" + (opt.expert_profile.empty() ? "profile.bin"
                                                                                     : opt.expert_profile));
 
@@ -145,9 +117,9 @@ void log_pack_plan(const Options & opt) {
     if (opt.expert_cache_mib) {
         logf("  --expert-cache %zu MiB caps the expert set\n", opt.expert_cache_mib);
     }
-    if (opt.pool_workers) {
-        logf("  accepted from the pack template, not used yet: pcie-frac %.2f, pool-workers %d\n",
-             opt.pcie_frac, opt.pool_workers);
+    if (!opt.pcie_mode.empty() || opt.pool_workers) {
+        logf("  accepted from the pack template, not used yet: pcie-mode %s, pcie-frac %.2f, pool-workers %d\n",
+             opt.pcie_mode.empty() ? "(none)" : opt.pcie_mode.c_str(), opt.pcie_frac, opt.pool_workers);
     }
 }
 
@@ -522,6 +494,7 @@ bool Engine::prepare_quant_plan(const Options & opt) {
                 logf("[strata-vk] --quant-plan: %s\n", err.c_str());
                 return false;
             }
+            set_env_force("STRATA_VK_QUANT_PLAN_RECORD", sidecar);
             if (!quant_plan_.experts.empty()) {
                 set_env_force("STRATA_VK_EXPERT_PLAN", sidecar);
                 logf("[strata-vk] --quant-plan: expert remap for %d layer(s) in %s\n", quant_plan_res_.expert_layers,
@@ -613,6 +586,32 @@ static bool eval_dump_cb(struct ggml_tensor * t, bool ask, void * user_data) {
         const size_t nbytes = ggml_nbytes(t);
         std::vector<uint8_t> raw(nbytes);
         ggml_backend_tensor_get(t, raw.data(), 0, nbytes);
+        // STRATA_VK_EVAL_BIN=<prefix>: keep the bytes of every matched node.  The sums say whether a tensor is finite;
+        // comparing values needs the values.  A bare name prefix, because a binary built from this checkout cannot open
+        // an absolute path.
+        if (const char * prefix = std::getenv("STRATA_VK_EVAL_BIN")) {
+            // t->name is an array, never a null pointer; an empty name is the case to guard
+            std::string safe = t->name[0] != '\0' ? t->name : "unnamed";
+            for (char & c : safe) {
+                if (!(std::isalnum((unsigned char) c) || c == '.' || c == '-')) c = '_';
+            }
+            // A node is evaluated once per graph, and a run builds more than one graph.  Keep every occurrence, so a
+            // comparison cannot accidentally pair the prefill's tensor with the decode's.
+            std::string path = std::string(prefix) + safe + ".bin";
+            for (int k = 2; k < 32; ++k) {
+                FILE * probe = std::fopen(path.c_str(), "rb");
+                if (probe == nullptr) {
+                    break;
+                }
+                std::fclose(probe);
+                path = std::string(prefix) + safe + "." + std::to_string(k) + ".bin";
+            }
+            FILE * f = std::fopen(path.c_str(), "wb");
+            if (f != nullptr) {
+                std::fwrite(raw.data(), 1, raw.size(), f);
+                std::fclose(f);
+            }
+        }
         double sum = 0.0, abs_sum = 0.0;
         long long n_finite = 0, n_pinf = 0, n_ninf = 0, n_nan = 0;
         if (t->type == GGML_TYPE_F32) {
@@ -791,12 +790,10 @@ std::vector<ggml_backend_dev_t> Engine::plan_devices(const Options & opt, const 
     return devices;
 }
 
-llama_model * Engine::load_model(const Options & opt_in, const NpuPlan & npu) {
-    Options opt_eff = opt_in;
-    fill_latent_pack_facts(opt_eff);
-    const Options & opt = opt_eff;
+llama_model * Engine::load_model(const Options & opt, const NpuPlan & npu) {
     devices_ = plan_devices(opt, npu);
 
+    constexpr size_t kGiB = 1024ull * 1024ull * 1024ull;
 
     // Two numbers decide the placements below and the load mode: the bytes in the pack, and the RAM free right now.
     size_t ram_total = 0;
@@ -816,32 +813,19 @@ llama_model * Engine::load_model(const Options & opt_in, const NpuPlan & npu) {
     // A planner that spends the last free byte is a planner that thrashes, which is why the reserve defaults to 2 GiB
     // rather than 0.
     engine_set_ram_budget(opt.ram_budget_mib, opt.ram_reserve_mib);
-    const size_t proc_used   = engine_process_ram_bytes();
+    const size_t ram_used    = ram_total > ram_free ? ram_total - ram_free : 0;
     const size_t ram_reserve = opt.ram_reserve_mib * 1024ull * 1024ull;
-    // `used` below is everything that is not this process: free RAM excludes the pages this process already owns,
-    // and the budget is a cap on the whole process, so the process's own pages have to be added back.
-    const size_t ram_other   = ram_total > ram_free + proc_used ? ram_total - ram_free - proc_used : 0;
     size_t ram_avail = 0;
     bool   budget_starved = false;   // free memory is below the reserve: stream everything
     if (opt.ram_budget_mib > 0) {
-        // An explicit budget is a cap on the whole process and is never re-derived.  Subtract what the process already
-        // holds: planning the whole cap again would exceed it by exactly this process's runtime footprint.
-        const size_t total_budget = opt.ram_budget_mib * 1024ull * 1024ull;
-        ram_avail = total_budget > proc_used ? total_budget - proc_used : 0;
-        budget_starved = ram_avail == 0;
-        logf("[strata-vk] RAM budget: %.2f GiB declared for the whole process; it already holds %.2f GiB, so %.2f GiB "
-             "is available to placement (total %.2f, other users %.2f, reserve %.2f GiB not applied to a declared "
-             "budget)\n",
-             (double) total_budget / (double) kGiB, (double) proc_used / (double) kGiB,
-             (double) ram_avail / (double) kGiB, (double) ram_total / (double) kGiB,
-             (double) ram_other / (double) kGiB, (double) ram_reserve / (double) kGiB);
-        if (budget_starved) {
-            logf("[strata-vk] the declared budget is smaller than the process's current %.2f GiB; no placement fits it. "
-                 "Floor policy: every weight stack streams from host memory (the cap is not exceeded by copying "
-                 "weights).\n", (double) proc_used / (double) kGiB);
-        }
+        ram_avail = opt.ram_budget_mib * 1024ull * 1024ull;
+        logf("[strata-vk] RAM budget: %.2f GiB declared (total %.2f, used %.2f, free %.2f, reserve %.2f GiB not "
+             "applied to a declared budget); the placements below use the declared number\n",
+             (double) ram_avail / (double) kGiB, (double) ram_total / (double) kGiB, (double) ram_used / (double) kGiB,
+             (double) ram_free / (double) kGiB, (double) ram_reserve / (double) kGiB);
     } else {
-        if (ram_free <= ram_reserve) {
+        ram_avail = ram_free > ram_reserve ? ram_free - ram_reserve : 0;
+        if (ram_avail == 0) {
             // No room even for the reserve.  Two ways to be wrong here: refuse to start, and the user gets nothing;
             // or plan against zero, and the placement silently claims weights the machine cannot hold.  The floor
             // policy is a third way: keep a smaller emergency reserve, place every weight stack in host memory where
@@ -849,20 +833,15 @@ llama_model * Engine::load_model(const Options & opt_in, const NpuPlan & npu) {
             // refused one, and the log is the only thing that makes the slowness explicable.
             ram_avail = ram_free > (512ull << 20) ? ram_free - (512ull << 20) : 0;
             budget_starved = true;
-            logf("[strata-vk] RAM budget: total %.2f GiB - other users %.2f GiB - this process %.2f GiB leaves less "
-                 "than the %.2f GiB reserve; floor policy: %.2f GiB (free less 0.50 GiB), every weight stack streams "
-                 "from host memory\n",
-                 (double) ram_total / (double) kGiB, (double) ram_other / (double) kGiB,
-                 (double) proc_used / (double) kGiB, (double) ram_reserve / (double) kGiB,
-                 (double) ram_avail / (double) kGiB);
+            logf("[strata-vk] RAM budget: total %.2f GiB - used %.2f GiB leaves less than the %.2f GiB reserve; floor "
+                 "policy: %.2f GiB (free less 0.50 GiB), every weight stack streams from host memory\n",
+                 (double) ram_total / (double) kGiB, (double) ram_used / (double) kGiB,
+                 (double) ram_reserve / (double) kGiB, (double) ram_avail / (double) kGiB);
         } else {
-            ram_avail = ram_free - ram_reserve;
-            const size_t total_budget = proc_used + ram_avail;
-            logf("[strata-vk] RAM budget: total %.2f GiB - other users %.2f GiB - reserve %.2f GiB -> %.2f GiB for the "
-                 "whole process (%.2f GiB already held, %.2f GiB for placement; declare one with --ram-budget-gib)\n",
-                 (double) ram_total / (double) kGiB, (double) ram_other / (double) kGiB,
-                 (double) ram_reserve / (double) kGiB, (double) total_budget / (double) kGiB,
-                 (double) proc_used / (double) kGiB, (double) ram_avail / (double) kGiB);
+            logf("[strata-vk] RAM budget: total %.2f GiB - used %.2f GiB - reserve %.2f GiB -> %.2f GiB for this "
+                 "process (declare one with --ram-budget-gib)\n",
+                 (double) ram_total / (double) kGiB, (double) ram_used / (double) kGiB,
+                 (double) ram_reserve / (double) kGiB, (double) ram_avail / (double) kGiB);
         }
     }
     // A sharded pack's tensor table only covers the first shard, so the decision uses the bytes of every shard.
@@ -893,14 +872,6 @@ llama_model * Engine::load_model(const Options & opt_in, const NpuPlan & npu) {
             std::error_code ec;
             pack_bytes = (size_t) std::filesystem::file_size(p, ec);
         }
-    }
-    if (!opt.pack.empty()) {
-        // llama_model's own file-size scan only saw the skeleton; add the pieces apply_latent_pack() maps beside it.
-        size_t pack_extra = opt.expert_bytes;
-        size_t du = file_size_or_zero(opt.pack + "/latent_dense_q8.bin");
-        if (du == 0) du = file_size_or_zero(opt.pack + "/latent_dense_q4.bin");
-        pack_extra += du;
-        pack_bytes += pack_extra;
     }
     if (pack_bytes == 0) pack_bytes = opt.expert_bytes;
     // A plan that promotes tensors makes the resident set larger than the file: the companion holds the same names at
@@ -942,26 +913,6 @@ llama_model * Engine::load_model(const Options & opt_in, const NpuPlan & npu) {
     const size_t repack_bytes = pack_bytes > (opt.expert_bytes + opt.disk_bytes)
                               ? pack_bytes - (opt.expert_bytes + opt.disk_bytes) : 0;
     set_env_default("STRATA_CPU_REPACK", (ram_avail == 0 || repack_bytes + kGiB <= ram_avail) ? "1" : "0");
-    // The placement arithmetic above only sees the files the header names.  These are the commitments that are made
-    // after it: the draft head, the CPU repack copy, the compressed Engram/PLE index and a small allocator margin.
-    // Charging them before the first resident decision is what makes the cap a cap rather than a wish; without it a
-    // pack can fit the header arithmetic and still cross the cap while the context is being built.
-    const char * repack_env = std::getenv("STRATA_CPU_REPACK");
-    const bool repack_on = repack_env != nullptr && std::strcmp(repack_env, "0") != 0;
-    const size_t mtp_reserve = opt.mtp_in_pack ? 2 * kGiB
-                              : (opt.mtp.empty() ? 0 : file_size_or_zero(opt.mtp));
-    const size_t repack_reserve = repack_on ? repack_bytes : 0;
-    const size_t ple_reader_reserve = opt.disk_bytes > 0 ? 64 * kMib : 0;
-    const size_t placement_reserve = mtp_reserve + repack_reserve + ple_reader_reserve + 512 * kMib;
-    const size_t placement_avail = ram_avail > placement_reserve ? ram_avail - placement_reserve : 0;
-    placement_avail_ = placement_avail;
-    logf("[strata-vk] RAM ledger: %.2f GiB available to weights after reserving %.2f GiB (MTP %.2f, repack %.2f, "
-         "PLE index 0.06, margin 0.50)\n",
-         (double) placement_avail / (double) kGiB, (double) placement_reserve / (double) kGiB,
-         (double) mtp_reserve / (double) kGiB, (double) repack_reserve / (double) kGiB);
-    ram_budget_declared_ = opt.ram_budget_mib > 0;
-    ram_budget_cap_      = ram_budget_declared_ ? (size_t) opt.ram_budget_mib * 1024ull * 1024ull : 0;
-    ram_budget_soft_     = std::getenv("STRATA_VK_RAM_BUDGET_SOFT") != nullptr;
     // The MTP head is either a separate nextn-only GGUF grafted at load (`--mtp FILE`) or a nextn block the pack
     // carries itself (hy_v4_flash, the qwen35 `-mtp` files).  The graft is driven by `mtp_path` being non-empty, not by
     // `load_mtp` (llama-model-loader.cpp:809); `load_mtp` is what makes an architecture with a nextn block create and
@@ -1002,9 +953,6 @@ llama_model * Engine::load_model(const Options & opt_in, const NpuPlan & npu) {
     // available now; the hot stack is the one the router reads most, so it is the last to leave the device.
     bool   host_experts      = opt.cpu_moe || opt.n_cpu_moe > 0;   // every stack in host memory
     bool   tiered_host       = false;                              // some stacks in host memory
-    bool   partial_experts   = false;                              // a non-tiered pack: the last layers stream
-    int    expert_cut        = 0;                                  // first streamed layer for that ladder
-    const size_t compute_reserve = 512ull * 1024ull * 1024ull;     // scheduler compute + runtime planes
     // How many of the 41 tiered blocks keep each tier on the device.  A tier's tensors are one stack per block, so
     // the finest granularity the file offers is the block: the fill walks hot, then warm, then cold and stops when
     // the budget is spent, and what is left over streams from host memory.
@@ -1059,8 +1007,8 @@ llama_model * Engine::load_model(const Options & opt_in, const NpuPlan & npu) {
     if (!placement_explicit && !host_experts && moe_cache_mib_ == 0 && opt.expert_bytes > 0) {
         if (tiered_pack) {
             const size_t kv_est  = kv_cache_estimate_bytes(opt);
-            const size_t compute = compute_reserve;   // scheduler compute + runtime planes; 0.5-2.0 GiB measured
-            const size_t budget  = placement_avail;   // reserve and the post-load commitments already taken off
+            const size_t compute = 512ull * 1024ull * 1024ull;   // scheduler compute + runtime planes; 0.5-2.0 GiB measured
+            const size_t budget  = ram_avail;   // the reserve was already taken off above
             if (opt.dense_bytes == 0 || kv_est == 0 || budget == 0) {
                 // No RAM reading or no header geometry: keep the context rule rather than pretend to a budget, and say so.
                 if (opt.n_ctx >= 65536) {
@@ -1068,7 +1016,7 @@ llama_model * Engine::load_model(const Options & opt_in, const NpuPlan & npu) {
                     logf("[strata-vk] tier placement: no budget to decide with (RAM available %.2f GiB, dense %.2f GiB, "
                          "KV estimate %.2f GiB from the header); the %lld-token context rule keeps hot on the device and "
                          "warm/cold in host memory\n",
-                         (double) placement_avail / (double) kGiB, (double) opt.dense_bytes / (double) kGiB,
+                         (double) ram_avail / (double) kGiB, (double) opt.dense_bytes / (double) kGiB,
                          (double) kv_est / (double) kGiB, (long long) opt.n_ctx);
                 }
             } else {
@@ -1078,7 +1026,7 @@ llama_model * Engine::load_model(const Options & opt_in, const NpuPlan & npu) {
                      "%.2f + compute 0.50); budget %.2f GiB (%.2f GiB available to this process)\n",
                      (double) all / (double) kGiB, (double) opt.dense_bytes / (double) kGiB,
                      (double) opt.expert_bytes / (double) kGiB, (double) kv_est / (double) kGiB,
-                     (double) budget / (double) kGiB, (double) placement_avail / (double) kGiB);
+                     (double) budget / (double) kGiB, (double) ram_avail / (double) kGiB);
                 // Per-block fill.  Blocks 1..41 carry the tiers; block 42 is the next-token block and is not budgeted
                 // here.  Within a tier every block costs the same, so "how many blocks fit" is one division, and the
                 // order hot -> warm -> cold is the order the router reads them in.
@@ -1106,16 +1054,14 @@ llama_model * Engine::load_model(const Options & opt_in, const NpuPlan & npu) {
                 }
                 tiered_host = keep_layers[0] < tiered_blocks || keep_layers[1] < tiered_blocks ||
                               keep_layers[2] < tiered_blocks;
-                const double tier_gib[3] = {
-                    (double) opt.expert_tier_bytes[0] / (double) tiered_blocks / (double) kGiB,
-                    (double) opt.expert_tier_bytes[1] / (double) tiered_blocks / (double) kGiB,
-                    (double) opt.expert_tier_bytes[2] / (double) tiered_blocks / (double) kGiB,
-                };
                 logf("[strata-vk] tier placement: resident blocks hot %d/%d (%.2f GiB), warm %d/%d (%.2f GiB), cold "
                      "%d/%d (%.2f GiB); the rest streams from host memory (mmap, evictable), %.2f GiB left unspent\n",
-                     keep_layers[0], tiered_blocks, (double) keep_layers[0] * tier_gib[0],
-                     keep_layers[1], tiered_blocks, (double) keep_layers[1] * tier_gib[1],
-                     keep_layers[2], tiered_blocks, (double) keep_layers[2] * tier_gib[2],
+                     keep_layers[0], tiered_blocks,
+                     (double) keep_layers[0] * ((double) opt.expert_tier_bytes[0] / (double) tiered_blocks) / (double) kGiB,
+                     keep_layers[1], tiered_blocks,
+                     (double) keep_layers[1] * ((double) opt.expert_tier_bytes[1] / (double) tiered_blocks) / (double) kGiB,
+                     keep_layers[2], tiered_blocks,
+                     (double) keep_layers[2] * ((double) opt.expert_tier_bytes[2] / (double) tiered_blocks) / (double) kGiB,
                      (double) left / (double) kGiB);
                 // Nothing at all fitted: the whole stack has to stream, which is the floor policy's territory.
                 if (keep_layers[0] == 0 && keep_layers[1] == 0 && keep_layers[2] == 0) {
@@ -1130,42 +1076,19 @@ llama_model * Engine::load_model(const Options & opt_in, const NpuPlan & npu) {
                  (long long) opt.n_ctx);
         }
     }
-    // A pack with one expert stack per layer has no hot/warm/cold tiers.  Without a ladder the only choices were
-    // "all experts" or "none", which is why the old policy jumped between a full resident set and a thrashing host
-    // cache.  Fill whole layers from the front and stream the rest: the block is still the unit, but the unit now
-    // exists for these packs too.
-    if (!placement_explicit && !host_experts && !tiered_host && !tiered_pack && moe_cache_mib_ == 0 &&
-        opt.expert_bytes > 0 && opt.n_layer > 0 && !budget_starved) {
-        const size_t kv_est = kv_cache_estimate_bytes(opt);
-        const size_t fixed  = opt.dense_bytes + kv_est + compute_reserve + plan_extra;
-        const size_t per_layer = (opt.expert_bytes + (size_t) opt.n_layer - 1) / (size_t) opt.n_layer;
-        if (per_layer > 0 && (fixed >= placement_avail || opt.expert_bytes > placement_avail - fixed)) {
-            const size_t left = placement_avail > fixed ? placement_avail - fixed : 0;
-            const int keep = (int) std::min<size_t>((size_t) opt.n_layer, left / per_layer);
-            if (keep < opt.n_layer) {
-                partial_experts = true;
-                expert_cut = keep;
-                logf("[strata-vk] expert ladder: %d of %d layer stacks resident (%.2f GiB), %d streamed from host "
-                     "memory; per-layer estimate %.2f GiB, fixed %.2f GiB, budget %.2f GiB\n",
-                     keep, opt.n_layer, (double) keep * per_layer / (double) kGiB, opt.n_layer - keep,
-                     (double) per_layer / (double) kGiB, (double) fixed / (double) kGiB,
-                     (double) placement_avail / (double) kGiB);
-            }
-        }
-    }
     if (opt.expert_placement == "device" && !host_experts && opt.n_ctx >= 65536) {
         logf("[strata-vk] --expert-placement device: every expert stack stays on the device; at %lld tokens the KV cache "
              "may not fit (auto keeps the largest set the RAM budget allows - hot+warm, else hot - and the rest in host "
              "memory)\n", (long long) opt.n_ctx);
     }
     // A cache with no host-resident experts has nothing to cache; keep the device memory for the context instead.
-    const bool expert_flags_set = host_experts || tiered_host || partial_experts || moe_cache_mib_ > 0;
+    const bool expert_flags_set = host_experts || tiered_host || moe_cache_mib_ > 0;
     if (!expert_flags_set && opt.expert_bytes > 0) {
         logf("[strata-vk] expert policy: pack %.2f GiB, experts %.2f GiB, RAM available %.2f GiB\n",
              (double) pack_bytes / (double) kGiB, (double) opt.expert_bytes / (double) kGiB,
-             (double) placement_avail / (double) kGiB);
-        if (placement_avail > 0 && resident + kGiB > placement_avail) {
-            if (opt.expert_bytes + kGiB < placement_avail) {
+             (double) ram_avail / (double) kGiB);
+        if (ram_avail > 0 && resident + kGiB > ram_avail) {
+            if (opt.expert_bytes + kGiB < ram_avail) {
                 // The pack does not fit but the experts do, so they stay on the device and mmap pages the rest on demand.
                 // Q2_0 (62.2 GiB pack, 31.6 GiB of experts, 40 GiB free) measured 3.3 tok/s with the host staging below
                 // and 14.3 this way, because one token touches only ~0.6 GiB of experts and the page cache keeps that
@@ -1173,13 +1096,13 @@ llama_model * Engine::load_model(const Options & opt_in, const NpuPlan & npu) {
                 // time in the loader, and a bigger bank only thrashes harder (8 GiB: 2.9 tok/s, 767% CPU).
                 logf("[strata-vk] the resident set (%.1f GiB) does not fit in RAM available now (%.1f GiB), but the experts "
                      "(%.1f GiB) do: leaving them on the device and letting mmap page in what runs.\n",
-                     (double) resident / (double) kGiB, (double) placement_avail / (double) kGiB,
+                     (double) resident / (double) kGiB, (double) ram_avail / (double) kGiB,
                      (double) opt.expert_bytes / (double) kGiB);
             } else if (tiered_pack) {
                 tiered_host = true;
                 logf("[strata-vk] the resident set (%.1f GiB) does not fit in RAM available now (%.1f GiB) and neither do the "
                      "experts (%.1f GiB): keeping the hot tier on the device and warm/cold in host memory, with no device cache.\n",
-                     (double) resident / (double) kGiB, (double) placement_avail / (double) kGiB,
+                     (double) resident / (double) kGiB, (double) ram_avail / (double) kGiB,
                      (double) opt.expert_bytes / (double) kGiB);
             } else {
                 host_experts  = true;
@@ -1189,7 +1112,7 @@ llama_model * Engine::load_model(const Options & opt_in, const NpuPlan & npu) {
                      "not fit in RAM available now (%.1f GiB, 1.0 GiB kept free) and neither do the experts: keeping them in host "
                      "memory with a %zu MiB device cache.\n",
                      (double) resident / (double) kGiB, (double) pack_bytes / (double) kGiB, (double) ple_bytes / (double) kGiB,
-                     (double) opt.expert_bytes / (double) kGiB, (double) placement_avail / (double) kGiB, moe_cache_mib_);
+                     (double) opt.expert_bytes / (double) kGiB, (double) ram_avail / (double) kGiB, moe_cache_mib_);
             }
         }
     }
@@ -1211,9 +1134,8 @@ llama_model * Engine::load_model(const Options & opt_in, const NpuPlan & npu) {
         host_experts   = false;
         tiered_host    = false;
     }
-    partial_experts_ = partial_experts;
-    host_experts_ = host_experts || tiered_host || partial_experts;
-    if (host_experts || tiered_host || partial_experts) {
+    host_experts_ = host_experts || tiered_host;
+    if (host_experts || tiered_host) {
         // This path used to force STRATA_VK_F16ACC=0 here: with CPU-resident experts Gyro-S and Gyro-M hit the CPU
         // swiglu's NaN check at 12 tokens.  That was the trellis coop pipeline reading a staged A block its shader
         // never wrote (`ggml-vulkan.cpp`, the per-type SPIR-V fix), not the placement, so nothing is forced off now.
@@ -1231,14 +1153,6 @@ llama_model * Engine::load_model(const Options & opt_in, const NpuPlan & npu) {
                     expert_patterns.emplace_back("blk\\." + std::to_string(i) + "\\.ffn_(up|down|gate|gate_up)_(ch|)exps");
                 }
             }
-        } else if (partial_experts) {
-            std::string layers = "(";
-            for (int il = expert_cut; il < opt.n_layer; ++il) {
-                if (layers.size() > 1) layers += '|';
-                layers += std::to_string(il);
-            }
-            layers += ')';
-            expert_patterns.emplace_back("blk\\." + layers + "\\.ffn_(up|down|gate|gate_up)_(ch|)exps");
         } else {
             // The stacks that stay in host memory, weights and their `.scale` companions; the rest keep the default
             // device buffer.  The cold tier is the one the budget lets go first; warm follows only when even hot+warm
@@ -1249,18 +1163,16 @@ llama_model * Engine::load_model(const Options & opt_in, const NpuPlan & npu) {
                     continue;                      // every block of this tier stays resident
                 }
                 if (keep_layers[ti] == 0) {
-                    // 1..41 inclusive; block 42 is the next-token block and is not part of this tier budget.
-                    expert_patterns.emplace_back("blk\\.([1-9]|[1-3][0-9]|4[01])\\.ffn_(up|down|gate|gate_up)_(ch|)exps_" +
-                                                 std::string(tier_name[ti]));
+                    expert_patterns.emplace_back(std::string("\\.ffn_(up|down|gate|gate_up)_(ch|)exps_") + tier_name[ti]);
                     continue;
                 }
                 // only the blocks at or above the cut stream
                 std::string layers = "(";
-                for (int il = 1 + keep_layers[ti]; il <= 41; ++il) {
-                    if (layers.size() > 1) layers += '|';
+                for (int il = keep_layers[ti]; il < 41; ++il) {
+                    if (layers.size() > 1) layers += "|";
                     layers += std::to_string(il);
                 }
-                layers += ')';
+                layers += ")";
                 expert_patterns.emplace_back("blk\\." + layers + "\\.ffn_(up|down|gate|gate_up)_(ch|)exps_" +
                                              tier_name[ti]);
             }
@@ -1288,10 +1200,10 @@ llama_model * Engine::load_model(const Options & opt_in, const NpuPlan & npu) {
                 std::string base = opt.model;
                 const size_t slash = base.find_last_of("/\\");
                 if (slash != std::string::npos) base = base.substr(slash + 1);
-                const std::string key = base + "|" + std::to_string(pack_bytes) + "|stream";
+                const std::string key = base + "|stream";
                 double g = -1.0, c = -1.0;
                 engine_latency_choose(key, stream_mode, &g, &c);
-                logf("[strata-vk] streamed-expert engine: auto -> %s (measured %s%.1f tok/s on the device, %s%.1f tok/s on the CPU)\n",
+                logf("[strata-vk] streamed-expert engine: auto -> %s (measured %s%.2f ms/step on the device, %s%.2f ms/step on the CPU)\n",
                      stream_mode == 1 ? "CPU" : "the graphics device",
                      g > 0 ? "" : "no reading, ", g > 0 ? g : 0.0,
                      c > 0 ? "" : "no reading, ", c > 0 ? c : 0.0);
@@ -1337,9 +1249,7 @@ llama_model * Engine::load_model(const Options & opt_in, const NpuPlan & npu) {
             logf("[strata-vk] experts in host memory: %s (no device cache)\n",
                  "some blocks resident, the rest streamed");
         } else {
-            const std::string where = partial_experts ? ("layers " + std::to_string(expert_cut) + ".." +
-                                                           std::to_string(opt.n_layer - 1))
-                                    : (opt.cpu_moe || opt.n_cpu_moe <= 0) ? std::string("all layers")
+            const std::string where = (opt.cpu_moe || opt.n_cpu_moe <= 0) ? std::string("all layers")
                                                                         : ("first " + std::to_string(opt.n_cpu_moe) + " layers");
             if (moe_cache_mib_ > 0) {
                 logf("[strata-vk] experts in host memory: %s (device cache %zu MiB, cpu share %.2f)\n",
@@ -1528,7 +1438,7 @@ llama_model * Engine::load_model(const Options & opt_in, const NpuPlan & npu) {
         logf("  backend        : %s\n", backend_ == GpuBackend::CPU ? "cpu" : "vulkan");
         logf("  pack           : %.2f GiB (experts %.2f, on-disk N-Gram/PLE %.2f), RAM available %.2f GiB\n",
              (double) pack_bytes / (double) kGiB, (double) opt.expert_bytes / (double) kGiB,
-             (double) ple_bytes / (double) kGiB, (double) placement_avail / (double) kGiB);
+             (double) ple_bytes / (double) kGiB, (double) ram_avail / (double) kGiB);
         logf("  load mode      : %s%s\n",
              mp.load_mode == LLAMA_LOAD_MODE_DIRECT_IO ? "direct" : mp.load_mode == LLAMA_LOAD_MODE_NONE ? "none" : "mmap",
              opt.load_mode_set ? " (explicit)" : " (auto)");
@@ -1666,23 +1576,6 @@ llama_model * Engine::load_model(const Options & opt_in, const NpuPlan & npu) {
     return llama_model_load_from_file(model_path.c_str(), mp);
 }
 
-bool Engine::budget_check(const char * stage) {
-    if (!ram_budget_declared_ || ram_budget_soft_ || ram_budget_cap_ == 0) {
-        return true;
-    }
-    const size_t now = engine_process_ram_bytes();
-    const size_t allowance = 256ull * 1024ull * 1024ull;
-    if (now <= ram_budget_cap_ + allowance) {
-        return true;
-    }
-    logf("[strata-vk] RAM budget exceeded after %s: process %.2f GiB, cap %.2f GiB (over by %.2f GiB). "
-         "Set --ram-budget-gib higher, lower --max-context, or STRATA_VK_RAM_BUDGET_SOFT=1 to continue "
-         "with the overrun recorded.\n", stage, (double) now / (double) kGiB,
-         (double) ram_budget_cap_ / (double) kGiB,
-         (double) (now - ram_budget_cap_) / (double) kGiB);
-    return false;
-}
-
 bool Engine::load(const Options & opt, const NpuPlan & npu) {
     // --mem-audit is the command-line spelling of the same switch; setting it before the model load lets the backend
     // and the ledger agree on one state.
@@ -1697,11 +1590,6 @@ bool Engine::load(const Options & opt, const NpuPlan & npu) {
         // the loader reads this itself, because the tensor table has to know about the pack's files before create_tensor()
         _putenv_s("STRATA_LATENT_PACK", std::filesystem::absolute(opt.pack).string().c_str());
     }
-    if (!opt.ple_gguf.empty()) {
-        // The PLE/Engram table may be a separate GGUF or a block-compressed .engram container.  Publishing it before
-        // the load lets the loader skip a PLE-only shard that is no longer on disk and lets qwen4exp read the sidecar.
-        _putenv_s("STRATA_PLE_FILE", std::filesystem::absolute(opt.ple_gguf).string().c_str());
-    }
     // The overlay's Engram reader takes its mode from the environment, and it resolves the shard's tables while the
     // model loads, so this has to be published before the load.  `--ple-io` is explicit and wins over an inherited
     // STRATA_PLE_IO; the option's default ("direct") only fills in the variable when nothing else set it.
@@ -1714,13 +1602,15 @@ bool Engine::load(const Options & opt, const NpuPlan & npu) {
     } else {
         set_env_default("STRATA_PLE_IO", opt.ple_io.c_str());
     }
-    opt_ = opt;
-    // load_model() filled the latent-pack facts on its own copy; keep the same numbers for the context, the ledger
-    // and every later opt_ reader instead of reverting to the skeleton-only sizes.
-    fill_latent_pack_facts(opt_);
-    if (!opt_.pack.empty()) {
-        log_pack_plan(opt_);
+    if (!opt.ple_gguf.empty()) {
+        // Publish the explicit sidecar before the model loads: qwen4exp and the Edge0 latent pack resolve their PLE
+        // through this variable, and a .engram container is opened by llama-ple-disk rather than as a GGUF.
+        _putenv_s("STRATA_PLE_FILE", std::filesystem::absolute(opt.ple_gguf).string().c_str());
     }
+    if (!opt.pack.empty()) {
+        log_pack_plan(opt);
+    }
+    opt_ = opt;
     npu_ = npu;
     kv_type_actual_ = "f16";
     // The same decision load_model made from the header: draft only when the switch is on and the pack carries a nextn
@@ -1742,18 +1632,14 @@ bool Engine::load(const Options & opt, const NpuPlan & npu) {
     // A tiered pack is the one layout where the dense class is small enough to read straight into an imported-host arena.
     // Try it by default; if the driver refuses the import (the per-process ceiling is not a fixed number), reload with the
     // ordinary device buffers instead of failing.  An explicit STRATA_VK_HOST_IMPORT always wins and is not retried.
-    const bool dense_import_fits = opt_.dense_bytes > 0 && opt_.dense_bytes <= 2 * kGiB &&
-                                   placement_avail_ > opt_.dense_bytes;
-    if ((opt.expert_tiers == 3 || dense_import_fits) && std::getenv("STRATA_VK_HOST_IMPORT") == nullptr) {
+    if (opt.expert_tiers == 3 && std::getenv("STRATA_VK_HOST_IMPORT") == nullptr) {
 #if defined(_WIN32)
         _putenv_s("STRATA_VK_HOST_IMPORT", "^(?!.*_exps).*$");
 #else
         setenv("STRATA_VK_HOST_IMPORT", "^(?!.*_exps).*$", 1);
 #endif
         dense_import_auto_ = true;
-        logf("[strata-vk] dense host import: trying the arena for non-expert tensors (%s, %.2f GiB)\n",
-             opt.expert_tiers == 3 ? "tiered pack" : "dense class fits the import ceiling",
-             (double) opt_.dense_bytes / (double) kGiB);
+        logf("[strata-vk] dense host import: trying the arena for non-expert tensors\n");
     }
 
     // The Hy4 text pack carries no rope sections, and a picture needs the M-RoPE layout the projector was trained
@@ -1789,9 +1675,6 @@ bool Engine::load(const Options & opt, const NpuPlan & npu) {
     }
     if (model_ == nullptr) {
         logf("[strata-vk] cannot load the model: %s\n", opt.model.c_str());
-        return false;
-    }
-    if (!budget_check("the model load")) {
         return false;
     }
     const double load_ms = ms_since(load_t0_);
@@ -2057,7 +1940,7 @@ bool Engine::load(const Options & opt, const NpuPlan & npu) {
         logf("[strata-vk] expert cache unused: the experts stay on the device (no host-resident experts)\n");
         moe_cache_mib_ = 0;
     }
-    if ((opt.expert_cache_auto || moe_cache_auto_) && opt.expert_tiers == 0 && host_experts_ && !partial_experts_ &&
+    if ((opt.expert_cache_auto || moe_cache_auto_) && opt.expert_tiers == 0 && host_experts_ &&
         opt.gpu != GpuBackend::CPU && !devices_.empty() && devices_.front() != nullptr) {
         size_t free_bytes = 0, total_bytes = 0;
         ggml_backend_dev_memory(devices_.front(), &free_bytes, &total_bytes);
@@ -2101,9 +1984,6 @@ bool Engine::load(const Options & opt, const NpuPlan & npu) {
     ctx_ = llama_init_from_model(model_, cp);
     if (ctx_ == nullptr) {
         logf("[strata-vk] cannot create the context\n");
-        return false;
-    }
-    if (!budget_check("context creation")) {
         return false;
     }
     n_ctx_ = (int) llama_n_ctx(ctx_);
@@ -2252,9 +2132,6 @@ bool Engine::load(const Options & opt, const NpuPlan & npu) {
         } else {
             logf("[strata-vk] MTP: head ready on the model's nextn layer (%s)\n", gpu_backend_name(backend_));
         }
-    }
-    if (!budget_check("the MTP head")) {
-        return false;
     }
     mem_audit_snapshot("load", ctx_, model_, opt_, kv_type_actual_.c_str(),
                        mtp_.ready() ? mtp_.context() : nullptr);

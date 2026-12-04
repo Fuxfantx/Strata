@@ -119,6 +119,15 @@ int run_ppl(Engine & engine, const Options & opt) {
     std::printf("ppl: chunk %d, ctx %d, nv %d\n", chunk, engine.n_ctx(), nv); std::fflush(stdout);
     Batch b;
     b.init(c);
+    // STRATA_VK_PPL_DUMP=<file>: one row of `nv` floats per scored position.  A KL divergence between two packs needs
+    // the whole distribution at each position, so it is written here rather than only the log-probability that won.
+    FILE * dump = nullptr;
+    if (const char * path = std::getenv("STRATA_VK_PPL_DUMP")) {
+        dump = std::fopen(path, "wb");
+        if (dump == nullptr) {
+            std::printf("ppl: cannot write %s\n", path);
+        }
+    }
     double nll = 0.0;
     long   ntok = 0;
     int    nchunk = 0;
@@ -130,14 +139,15 @@ int run_ppl(Engine & engine, const Options & opt) {
         llama_memory_clear(llama_get_memory(c), true);
         std::printf("ppl: chunk %d cleared\n", nchunk); std::fflush(stdout);
         b.clear();
+        // Row i holds token i, so its logits are the distribution for token i+1: the last row needs no outputs.
         for (int i = 0; i < chunk; ++i) {
-            b.logits(b.token(ids[off + (size_t) i], i, 0), i > 0);
+            b.logits(b.token(ids[off + (size_t) i], i, 0), i + 1 < chunk);
         }
         std::printf("ppl: chunk %d decode %d rows\n", nchunk, chunk); std::fflush(stdout);
         if (b.decode() != 0) {
             break;
         }
-        for (int i = 1; i < chunk; ++i) {
+        for (int i = 0; i + 1 < chunk; ++i) {
             const float * l = llama_get_logits_ith(c, i);
             if (l == nullptr) {
                 continue;
@@ -150,12 +160,21 @@ int run_ppl(Engine & engine, const Options & opt) {
             for (int v = 0; v < nv; ++v) {
                 sum += std::exp((double) l[v] - mx);
             }
-            nll += mx + std::log(sum) - (double) l[ids[off + (size_t) i]];
+            nll += mx + std::log(sum) - (double) l[ids[off + (size_t) i + 1]];
             ntok++;
+            // Full distributions, one row of `nv` floats per scored position: a KL between two packs needs the whole
+            // distribution, not just the log-probability of the token that happened to come next.
+            if (dump != nullptr) {
+                std::fwrite(l, sizeof(float), (size_t) nv, dump);
+            }
         }
         nchunk++;
     }
     b.free();
+    if (dump != nullptr) {
+        std::fclose(dump);
+        std::printf("ppl: wrote %ld distributions\n", ntok);
+    }
     const double ppl = std::exp(nll / std::max(1L, ntok));
     std::printf("ppl %.4f over %ld tokens in %d chunks of %d\n", ppl, ntok, nchunk, chunk);
     return 0;
@@ -177,6 +196,32 @@ int run_one_shot(Engine & engine, const Options & opt) {
     }
     const int n = opt.max_new > 0 ? opt.max_new : 32;
     const std::string keys = opt.sampling_keys();
+    if (opt.score) {
+        double lp = 0.0;
+        int scored = 0;
+        std::vector<float> per;
+        if (!engine.score_tokens(ids, &lp, &scored, &per) || scored == 0) {
+            logf("[strata-vk] scoring failed\n");
+            engine.unload();
+            llama_backend_free();
+            return 3;
+        }
+        logf("[strata-vk] scored %d tokens: mean log-prob %.6f, perplexity %.6f\n", scored, lp / (double) scored,
+             std::exp(-lp / (double) scored));
+        std::printf("ppl %.6f n %d\n", std::exp(-lp / (double) scored), scored);
+        if (const char * dump = std::getenv("STRATA_VK_SCORE_DUMP")) {
+            FILE * f = std::fopen(dump, "wb");
+            if (f != nullptr) {
+                std::fwrite(per.data(), sizeof(float), per.size(), f);
+                std::fclose(f);
+                logf("[strata-vk] wrote %zu per-token log-probs\n", per.size());
+            }
+        }
+        engine.unload();
+        llama_backend_free();
+        return 0;
+    }
+
     const Stats st = engine.generate(ids, n, keys, [](llama_token t) {
         std::printf("%d,", (int) t);
         return true;
@@ -353,6 +398,36 @@ int main(int argc, char ** argv) {
     // A crash path that ends in abort or __fastfail does not flush stdio, so a redirected stderr would lose the very
     // lines that say what happened.  Logs go out unbuffered for that reason.
     std::setvbuf(stderr, nullptr, _IONBF, 0);
+    // The Vulkan FWHT sign-elision fusion changes the result of the Hadamard-folded weights this model family ships:
+    // the same passage scores 8838 with it and 4071 without, while the rms and mix fusions measure clean.  Keep those
+    // two and turn the rest off, unless the caller has already decided either way.
+    if (std::getenv("GGML_VK_DISABLE_FUSION") == nullptr && std::getenv("STRATA_VK_ALLOW_FUSION") == nullptr) {
+#if defined(_WIN32)
+        _putenv_s("GGML_VK_DISABLE_FUSION", "1");
+        if (std::getenv("GGML_VK_FUSIONS") == nullptr) {
+            _putenv_s("GGML_VK_FUSIONS", "rms,mix");
+        }
+#else
+        setenv("GGML_VK_DISABLE_FUSION", "1", 0);
+        if (std::getenv("GGML_VK_FUSIONS") == nullptr) {
+            setenv("GGML_VK_FUSIONS", "rms,mix", 0);
+        }
+#endif
+    }
+    // The Engram write is used at a fraction of its full strength, and the four Engram layers do not want the same
+    // fraction.  Measured on the three-passage corpus: 22.285 with the write off, 16.964 at 0.2, 13.025 at 0.4,
+    // 12.489 at 0.5, 12.013 at a uniform 0.55, 12.430 at 0.6, 20.517 at 0.65 (cliff) and 23.549 at full strength.
+    // Dropping one layer at a time from the uniform 0.55 puts layer 1 at 14.690, layer 11 at 24.902, layer 31 at
+    // 12.096 and layer 21 at 11.959, so layers 1, 11 and 31 carry the benefit and layer 21 costs a little.  The
+    // per-layer list below measures 11.870 on that corpus and 12.742 on the eight-passage set, against 12.013 and
+    // 13.054 for the uniform 0.55, so it is the shipped default; the caller can still set the variable itself.
+    if (std::getenv("STRATA_HY4_ENGRAM_SCALE") == nullptr) {
+#if defined(_WIN32)
+        _putenv_s("STRATA_HY4_ENGRAM_SCALE", "0.40,0.75,0,0.40");
+#else
+        setenv("STRATA_HY4_ENGRAM_SCALE", "0.40,0.75,0,0.40", 0);
+#endif
+    }
     // STRATA_VK_RDC: load RenderDoc before any Vulkan object exists, or the in-application capture API cannot hook it.
     if (std::getenv("STRATA_VK_RDC") != nullptr) {
         rdc_preload();

@@ -101,6 +101,7 @@ struct Options {
     int  bench_n    = 128;
   int  bench_ctx  = 0;     // --bench-ctx N: fill the cache with N tokens before the measured decode
     std::vector<llama_token> tokens;
+    bool score = false;   // score --tokens as a sequence and report perplexity instead of generating
     std::string kv  = "f16";
     bool dry_run    = false;   // print the effective policy and exit, without loading the weights
     bool mem_audit  = false;   // --mem-audit: print the resident-memory ledger at load and first token (STRATA_VK_MEM_AUDIT)
@@ -172,11 +173,12 @@ struct Options {
     // spends the last byte of free RAM is a planner that thrashes.  2 GiB by default.
     size_t ram_reserve_mib = 2048;    // --ram-reserve-mib N
     size_t vram_reserve_mib = 0;      // --vram-reserve-mib N: extra VRAM to keep free (0 = the engine's own reserve)
-    std::string ple_gguf;             // --ple-gguf FILE: the PLE / Engram table when it is not in the model shard
     std::string ple_io = "direct";    // --ple-io direct|ram: how the per-layer embedding table is read
+std::string ple_gguf;             // --ple-gguf FILE: an explicit PLE/Engram sidecar (GGUF or .engram)
     bool ple_io_set = false;          // --ple-io was given: it wins over an inherited STRATA_PLE_IO
     // Accepted because the pack's own template passes them, and logged; none of them changes behaviour yet.
     double pcie_frac = 0.0;           // --pcie-frac F
+    std::string pcie_mode;            // --pcie-mode MODE
     int pool_workers = 0;             // --pool-workers N
 };
 

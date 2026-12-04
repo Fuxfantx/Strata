@@ -18,11 +18,11 @@ MAX_LABEL = 80
 MAX_SLUG = 40
 BADGE = "Custom"
 #: setup family id -> the tag setup gives its run configs (strata-<tag><size>.json); the Flash-Next family has none
-FAMILY_TAGS = {"qwen": "", "swift": "swift-", "coder": "coder-", "unsloth": "unsloth-", "gyro": "gyro-", "qwen36": "qwen36-",
-               "ornith": "ornith-1.5-35b-a3b-"}
+FAMILY_TAGS = {"qwen": "", "swift": "swift-", "coder": "coder-", "unsloth": "unsloth-", "gyro": "gyro-", "qwen4": "qwen4-",
+               }
 #: the family a person sees (the app's and the Terminal's display groups)
 DISPLAY_FAMILY = {"qwen": "Qwen3.8-Flash-Next", "swift": "Qwen3.8-Flash-Next", "coder": "Qwen3.8-Flash-Next", "unsloth": "Qwen3.8-Flash-Next",
-                  "gyro": "Qwen3.8-Flash-Next", "qwen36": "Qwen3.6-35B-A3B", "ornith": "Ornith-1.5-35B-A3B"}
+                  "gyro": "Qwen3.8-Flash-Next", "qwen4": "Qwen4-35B-A3B"}
 #: what a custom build may be written for: the model families the native engines run
 SUPPORTED_FAMILIES = frozenset(FAMILY_TAGS)
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f  ‪-‮⁦-⁩]")
@@ -80,7 +80,7 @@ def _same_path(a: object, b: object) -> bool:
 def model_alias(base_family: str, label: object) -> str:
     """The name the server lists the build under in /v1/models: <family name>-custom-<slug>."""
     name = {"qwen": "qwen3.8-flash-next", "swift": "swift-qwen3.8-flash-next", "coder": "coder-qwen3.8-flash-next", "unsloth": "qwen3.8-flash-next-unsloth",
-            "gyro": "qwen3.8-flash-next-gyro", "qwen36": "qwen3.6-35b-a3b", "ornith": "ornith-1.5-35b-a3b"}.get(base_family, base_family)
+            "gyro": "qwen3.8-flash-next-gyro", "qwen4": "qwen4-35b-a3b"}.get(base_family, base_family)
     return f"{name}-custom-{slug(label)}"
 
 
@@ -114,14 +114,3 @@ def own_files_to_remove(config_path: "object") -> list:
     p = Path(str(config_path))
     stem = p.stem
     return [p, p.with_name(stem + ".log"), p.with_name(stem + ".json.bak"), p.with_name(stem + ".bat"), p.with_name(stem + ".sh"), p.with_name(stem + ".cmd")]
-
-
-# ---- the fit of the own-path families (Qwen3.6, Ornith) -----------------------------------------------------------------------------------------------
-
-def own_path_inputs(cfg: dict) -> dict | None:
-    """Qwen3.6 (and Ornith): the context rule's inputs for the closest published size (own_path_fit.inputs); the files' size does not enter that rule."""
-    if not is_custom_cfg(cfg) or cfg["base_family"] not in ("qwen36", "ornith"):
-        return None
-    from strata_control import own_path_fit
-    name = own_path_fit.FAMILY_NAME if cfg["base_family"] == "qwen36" else own_path_fit.FAMILY_NAME_ORNITH
-    return own_path_fit.inputs(name, str(cfg.get("base_model") or ""))

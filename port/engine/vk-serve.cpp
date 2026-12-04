@@ -302,9 +302,9 @@ void handle_geni(Engine & engine, const std::string & line) {
         }, true, spans);
 
     char buf[512];
-    std::snprintf(buf, sizeof(buf), "DONE %d %d %.3f %.3f %s %d %d %d 0 0 0 0 0.0 %d 0",
+    std::snprintf(buf, sizeof(buf), "DONE %d %d %.3f %.3f %s 0 0 %d 0 0 0 0 0.0 %d 0",
                   st.generated, st.prompt_tokens, st.prompt_ms, st.decode_ms, st.finish.c_str(),
-                  st.accepted, st.drafted, st.reused, st.prompt_tokens - st.reused);
+                  st.reused, st.prompt_tokens - st.reused);
     out_line(buf);
 }
 
@@ -357,9 +357,9 @@ void handle_gen(Engine & engine, const std::string & line) {
         }, true);
 
     char buf[512];
-    std::snprintf(buf, sizeof(buf), "DONE %d %d %.3f %.3f %s %d %d %d 0 0 0 0 0.0 %d 0",
+    std::snprintf(buf, sizeof(buf), "DONE %d %d %.3f %.3f %s 0 0 %d 0 0 0 0 0.0 %d 0",
                   st.generated, st.prompt_tokens, st.prompt_ms, st.decode_ms, st.finish.c_str(),
-                  st.accepted, st.drafted, st.reused, st.prompt_tokens - st.reused);
+                  st.reused, st.prompt_tokens - st.reused);
     out_line(buf);
     logf("[strata-vk] prompt %d tokens = %d reused + %d read in %.0f ms (%.1f tok/s), %d generated in %.0f ms "
          "(%.1f tok/s)%s\n",

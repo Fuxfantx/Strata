@@ -1,4 +1,4 @@
-# The Strata-compatible engine (`strata-vk`) on ggml's Vulkan backend.
+﻿# The Strata-compatible engine (`strata-vk`) on ggml's Vulkan backend.
 #
 # Added to a llama.cpp checkout at Strata's ggml pin (third_party/strata-ggml's UPSTREAM.md: 3cf03257) by
 # `-DSTRATA_VK_DIR=<this folder>`; lc/examples/CMakeLists.txt adds this directory.  Building it inside that tree is
@@ -105,15 +105,6 @@ if (MSVC)
     target_compile_options(hy4c-probe PRIVATE /utf-8)
 endif()
 
-# csq-int-dot-probe: the Hy4c integer dot (int8 codebook x q8_1 activation) against a float reference, no GPU and no
-# model; --int8-dot also runs one CPU MUL_MAT through the STRATA_HY4C_INT8_DOT trait gate.
-add_executable(csq-int-dot-probe ${CMAKE_CURRENT_SOURCE_DIR}/../probe/csq-int-dot-probe.cpp)
-target_link_libraries(csq-int-dot-probe PRIVATE ggml ${CMAKE_THREAD_LIBS_INIT})
-target_compile_features(csq-int-dot-probe PRIVATE cxx_std_17)
-if (MSVC)
-    target_compile_options(csq-int-dot-probe PRIVATE /utf-8)
-endif()
-
 # hc-probe: run one GGML_OP_DSV4_HC_PRE on two backends and compare element by element, at the shape the
 # product model actually uses (n_embd = 2560, hc = 4, n_tokens = 1).
 add_executable(hc-probe ${CMAKE_CURRENT_SOURCE_DIR}/../probe/hc-probe.cpp)
@@ -174,6 +165,16 @@ if (MSVC)
   target_compile_options(topk-moe-probe PRIVATE /utf-8)
 endif()
 
+# head-argmax-probe (H18): the LM head's sampling tail.  A block-local max plus a deterministic global pass
+# against llama_sampler_sample()'s own greedy scan on the 120832-wide rows earlier runs left behind, on
+# adversarial tie/NaN rows, and on the sampler's top-k.  Links llama for the real sampler rather than a copy
+# of its loop; --gpu adds the Vulkan ARGMAX op and a synthetic head-shaped MUL_MAT, and is never implied.
+add_executable(head-argmax-probe ${CMAKE_CURRENT_SOURCE_DIR}/../probe/head-argmax-probe.cpp)
+target_link_libraries(head-argmax-probe PRIVATE llama ggml ${CMAKE_THREAD_LIBS_INIT})
+target_compile_features(head-argmax-probe PRIVATE cxx_std_17)
+if (MSVC)
+  target_compile_options(head-argmax-probe PRIVATE /utf-8)
+endif()
 # attn-tiled-probe: GGML_OP_ATTN_TILED against a double-precision reference at the engine's prefill and update shapes.
 add_executable(attn-tiled-probe ${CMAKE_CURRENT_SOURCE_DIR}/../probe/attn-tiled-probe.cpp)
 target_link_libraries(attn-tiled-probe PRIVATE ggml ${CMAKE_THREAD_LIBS_INIT})

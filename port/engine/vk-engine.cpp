@@ -8,10 +8,6 @@
 #include <cstdlib>
 #include <cstring>
 
-#if defined(_WIN32)
-#include <psapi.h>
-#endif
-
 namespace strata {
 
 void Engine::unload() {
@@ -156,16 +152,6 @@ size_t free_bytes_now() {
     return 0;
 }
 
-size_t process_bytes_now() {
-#if defined(_WIN32)
-    PROCESS_MEMORY_COUNTERS pmc{};
-    if (K32GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof(pmc))) {
-        return (size_t) pmc.WorkingSetSize;
-    }
-#endif
-    return 0;
-}
-
 void sample_ram_budget(bool force) {
     RamBudgetState & s = ram_budget();
     if (s.declared_mib > 0 && !force) {
@@ -176,10 +162,7 @@ void sample_ram_budget(bool force) {
         return;
     }
     const size_t reserve = s.reserve_mib * 1024ull * 1024ull;
-    const size_t used    = process_bytes_now();
-    // The budget is what the whole process may hold, not what the next allocation may take: free RAM does not
-    // include the pages this process already owns, so add them back before subtracting the reserve.
-    const size_t budget  = used + free_now > reserve ? used + free_now - reserve : 0;
+    const size_t budget  = free_now > reserve ? free_now - reserve : 0;
     s.samples++;
     s.min_bytes = std::min(s.min_bytes, budget);
     s.max_bytes = std::max(s.max_bytes, budget);
@@ -228,10 +211,10 @@ std::string latency_state_path() {
 }
 } // namespace
 
-void engine_latency_choose(const std::string & key, int & mode, double * gpu_tps, double * cpu_tps) {
+void engine_latency_choose(const std::string & key, int & mode, double * gpu_ms, double * cpu_ms) {
     mode = 0;                    // the accelerator, until this machine has measured both
-    if (gpu_tps) *gpu_tps = -1.0;
-    if (cpu_tps) *cpu_tps = -1.0;
+    if (gpu_ms) *gpu_ms = -1.0;
+    if (cpu_ms) *cpu_ms = -1.0;
     std::ifstream f(latency_state_path());
     std::string line;
     double g = -1.0, c = -1.0;
@@ -243,30 +226,20 @@ void engine_latency_choose(const std::string & key, int & mode, double * gpu_tps
         if (t1 == std::string::npos) {
             continue;
         }
-        const char * mode_s = line.c_str() + key.size() + 1;
-        char * mode_end = nullptr;
-        const long m = std::strtol(mode_s, &mode_end, 10);
-        if (mode_end == mode_s) {
-            continue;
-        }
-        const char * value_s = line.c_str() + t1 + 1;
-        char * value_end = nullptr;
-        const double v = std::strtod(value_s, &value_end);
-        if (value_end == value_s) {
-            continue;
-        }
+        const int m = (int) std::strtol(line.c_str() + key.size() + 1, nullptr, 10);
+        const double v = std::strtod(line.c_str() + t1 + 1, nullptr);
         if (m == 0) g = v;
         else        c = v;
     }
-    if (gpu_tps) *gpu_tps = g;
-    if (cpu_tps) *cpu_tps = c;
+    if (gpu_ms) *gpu_ms = g;
+    if (cpu_ms) *cpu_ms = c;
     if (g > 0 && c > 0) {
-        mode = c > g ? 1 : 0;      // both readings are tokens per second; the higher rate wins
+        mode = c > g ? 1 : 0;      // higher tokens per second wins
     }
 }
 
-void engine_latency_record(const std::string & key, int mode, double tokens_per_sec) {
-    if (!(tokens_per_sec > 0) || !(tokens_per_sec < 1e9)) {
+void engine_latency_record(const std::string & key, int mode, double ms_per_step) {
+    if (!(ms_per_step > 0) || !(ms_per_step < 1e9)) {
         return;
     }
     const std::string path = latency_state_path();
@@ -281,7 +254,7 @@ void engine_latency_record(const std::string & key, int mode, double tokens_per_
             keep.push_back(line);
         }
     }
-    keep.push_back(key + "\t" + std::to_string(mode) + "\t" + std::to_string((long long) (tokens_per_sec * 1000.0)));
+    keep.push_back(key + "\t" + std::to_string(mode) + "\t" + std::to_string((long long) (ms_per_step * 1000.0)));
     std::ofstream f(path, std::ios::trunc);
     for (const auto & l : keep) f << l << "\n";
 }
@@ -319,10 +292,6 @@ void engine_decode_stats(long long * total_ms, long long * steps, long long * to
     if (tokens) *tokens = decode_stats().tokens;
 }
 
-size_t engine_process_ram_bytes() {
-    return process_bytes_now();
-}
-
 void engine_set_ram_budget(size_t declared_mib, size_t reserve_mib) {
     RamBudgetState & s = ram_budget();
     s.declared_mib = declared_mib;
@@ -344,7 +313,69 @@ void engine_ram_budget_summary() {
          (double) s.reserve_mib / 1024.0);
 }
 
-bool Engine::decode(const llama_token * toks, int n, int pos0, bool want_logits, bool count_latency) {
+bool Engine::score_tokens(const std::vector<llama_token> & toks, double * logprob_sum, int * n_scored,
+        std::vector<float> * per_token) {
+    if (per_token != nullptr) {
+        per_token->clear();
+    }
+    if (logprob_sum != nullptr) {
+        *logprob_sum = 0.0;
+    }
+    if (n_scored != nullptr) {
+        *n_scored = 0;
+    }
+    if (toks.size() < 2) {
+        return false;
+    }
+    for (size_t i = 0; i + 1 < toks.size(); ++i) {
+        if (!decode(&toks[i], 1, (int) i, true)) {
+            logf("[strata-vk] score: decode failed at position %zu\n", i);
+            return false;
+        }
+        const float * logits = llama_get_logits(ctx_);
+        if (logits == nullptr) { logits = llama_get_logits_ith(ctx_, -1); }
+        if (logits == nullptr) {
+            // A step without logits means the graph did not produce them for this position; say where and skip it
+            // rather than losing the whole sequence.
+            logf("[strata-vk] score: no logits at position %zu, skipped\n", i);
+            continue;
+        }
+        const int nv = llama_vocab_n_tokens(llama_model_get_vocab(model_));
+        float mx = logits[0];
+        for (int t = 1; t < nv; ++t) {
+            mx = std::max(mx, logits[t]);
+        }
+        double sum = 0.0;
+        for (int t = 0; t < nv; ++t) {
+            sum += std::exp((double) (logits[t] - mx));
+        }
+        const double lse = (double) mx + std::log(sum);
+        const double lp = (double) logits[toks[i + 1]] - lse;
+        // STRATA_VK_SCORE_LOGITS=<file>: the whole distribution of every scored step, f32 [steps][n_vocab].  A KL
+        // between two packs needs the distributions, not only the log-probability of the token that came next.
+        if (const char * dump_path = std::getenv("STRATA_VK_SCORE_LOGITS")) {
+            static FILE * dump_f = std::fopen(dump_path, "wb");
+            if (dump_f != nullptr) {
+                std::fwrite(logits, sizeof(float), (size_t) nv, dump_f);
+            }
+        }
+        if (logprob_sum != nullptr) {
+            *logprob_sum += lp;
+        }
+        if (per_token != nullptr) {
+            per_token->push_back((float) lp);
+        }
+        if (n_scored != nullptr) {
+            ++(*n_scored);
+        }
+    }
+    logf("[strata-vk] score: %zu steps, %d scored, %d skipped\n", toks.size() - 1,
+         n_scored != nullptr ? *n_scored : -1,
+         (int) (toks.size() - 1) - (n_scored != nullptr ? *n_scored : 0));
+    return true;
+}
+
+bool Engine::decode(const llama_token * toks, int n, int pos0, bool want_logits) {
     if (n > batch_cap_) { logf("[strata-vk] batch of %d exceeds the %d rows allocated; refusing\n", n, batch_cap_); return false; }
     const long long t_step = mono_ms();
     batch_.clear();
@@ -357,9 +388,7 @@ bool Engine::decode(const llama_token * toks, int n, int pos0, bool want_logits,
         return false;
     }
     sample_ram_budget(false);
-    if (count_latency) {
-        engine_note_decode_ms((long long) (mono_ms() - t_step), n);
-    }
+    engine_note_decode_ms((long long) (mono_ms() - t_step), n);
     return true;
 }
 

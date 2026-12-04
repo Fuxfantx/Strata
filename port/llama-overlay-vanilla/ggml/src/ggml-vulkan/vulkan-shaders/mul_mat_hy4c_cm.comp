@@ -1,0 +1,231 @@
+#version 450
+
+// Unified int8-codebook / int8-activation cooperative-matrix kernel for the
+// four Hy4c block layouts.  One subgroup (64 lanes on this Adreno) owns a
+// 64x64 output tile.  A is expanded from the pack's packed codes into int8
+// levels, B is quantised to one int8 group per 32 activations, and the int32
+// cooperative-matrix result is read back once per 32-weight step (the
+// activation scale changes there) and multiplied by the 512-weight block scale
+// only when the block is complete.  A and B share 64x64x32 fragments; the 64x64
+// int32 result is staged in 16 KiB of shared memory, so the whole tile stays
+// inside the device's 32 KiB budget.
+
+#extension GL_EXT_control_flow_attributes : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int32 : require
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_memory_scope_semantics : require
+
+#if !defined(PARAM_BLOCK_ENABLED)
+#error "mul_mat_hy4c_cm.comp must be built with PARAM_BLOCK_ENABLED"
+#endif
+
+#if defined(CSQ8)
+#define CODE_BITS 3u
+#define CB_OFFSET 0u
+#define BLOCK_WORDS 48u
+#define VECTOR 0u
+#elif defined(CSQ4)
+#define CODE_BITS 2u
+#define CB_OFFSET 8u
+#define BLOCK_WORDS 32u
+#define VECTOR 0u
+#elif defined(VQ4_128)
+#define CODE_BITS 7u
+#define CB_OFFSET 12u
+#define BLOCK_WORDS 28u
+#define VECTOR 1u
+#elif defined(VQ4_64)
+#define CODE_BITS 6u
+#define CB_OFFSET 524u
+#define BLOCK_WORDS 24u
+#define VECTOR 1u
+#else
+#error "mul_mat_hy4c_cm: no type selected"
+#endif
+
+#define CODE_MASK ((1u << CODE_BITS) - 1u)
+#define TILE_M 64u
+#define TILE_N 64u
+#define TILE_K 32u
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+#define PARAM_BLOCK_BINDING 12
+layout (binding = PARAM_BLOCK_BINDING, std430) readonly buffer parameter
+{
+    uint M;
+    uint N;
+    uint K;
+    uint stride_a;
+    uint stride_b;
+    uint stride_d;
+    uint batch_stride_a;
+    uint batch_stride_b;
+    uint batch_stride_d;
+    uint base_work_group_z;
+    uint num_batches;
+    uint k_split;
+    uint ne02;
+    uint ne12;
+    uint broadcast2;
+    uint broadcast3;
+    uint padded_N;
+    uint k_units_per_tile;
+    uint work_units_per_group;
+    uint groups_with_extra_unit;
+    uint k_units_mp;
+    uint blocks_m_mp;
+    uint blocks_n_mp;
+    uint ne12_mp;
+    uint broadcast2_mp;
+    uint broadcast3_mp;
+    uint div_Ls0;
+    uint div_Ls1;
+    uint row_base;
+} p;
+
+layout(binding = 0) readonly buffer A { uint acodes[]; };
+layout(binding = 1) readonly buffer S { float ascale[]; };
+layout(binding = 2) readonly buffer C { int8_t codebook[]; };
+layout(binding = 3) readonly buffer B { float bf32[]; };
+layout(binding = 4) writeonly buffer D { float outv[]; };
+
+// A row-major [64][32], B column-major [64][32].  The 64x64 int32 result has
+// its own 16 KiB stage; B's 64 activation scales are two vectors.
+shared uint32_t s_a[TILE_M * TILE_K / 4u];
+shared uint32_t s_b[TILE_N * TILE_K / 4u];
+shared int32_t s_c[TILE_M * TILE_N];
+shared float   s_bd[TILE_N];
+shared float   s_ws[TILE_M];
+
+uint hy4c_code(const uint block_base, const uint e) {
+    const uint idx = VECTOR != 0u ? e / 4u : e;
+    const uint bit = idx * CODE_BITS;
+    const uint w   = block_base + (bit >> 5u);
+    const uint sh  = bit & 31u;
+    uint v = acodes[w] >> sh;
+    if (sh + CODE_BITS > 32u) {
+        v |= acodes[w + 1u] << (32u - sh);
+    }
+    return v & CODE_MASK;
+}
+
+void main() {
+    const uint tid = gl_LocalInvocationID.x;
+    const uint row0 = gl_WorkGroupID.x * TILE_M;
+    const uint col0 = gl_WorkGroupID.y * TILE_N;
+    const uint bat  = gl_WorkGroupID.z + p.base_work_group_z;
+
+    const uint row = row0 + tid;
+    const uint col = col0 + tid;
+    if (bat >= p.num_batches) {
+        return;
+    }
+
+    const uint nb_row  = p.stride_a / 512u;
+    const uint a_row   = bat * (p.batch_stride_a / 512u) * BLOCK_WORDS + row * (nb_row * BLOCK_WORDS);
+    const uint b_row   = bat * p.batch_stride_b + col * p.stride_b;
+    const uint o_col   = bat * p.batch_stride_d + col0 * p.stride_d;
+
+    float acc[TILE_M];
+    float total[TILE_M];
+    [[unroll]] for (uint i = 0; i < TILE_M; ++i) {
+        acc[i] = 0.0f;
+        total[i] = 0.0f;
+    }
+
+    const uint nsteps = (p.K + TILE_K - 1u) / TILE_K;
+    for (uint step = 0; step < nsteps; ++step) {
+        const uint k0    = step * TILE_K;
+        const uint block = k0 / 512u;
+
+        if ((step & 15u) == 0u) {
+            [[unroll]] for (uint i = 0; i < TILE_M; ++i) {
+                acc[i] = 0.0f;
+            }
+            if (tid < TILE_M) {
+                const uint r = row0 + tid;
+                s_ws[tid] = r < p.M ? ascale[(bat * p.M + r) * nb_row + block] : 0.0f;
+            }
+        }
+
+        // A: expand this row's 32 codes into int8 levels, four bytes per word.
+        if (tid < TILE_M) {
+            const uint r = row0 + tid;
+            [[unroll]] for (uint k4 = 0; k4 < TILE_K / 4u; ++k4) {
+                uint w = 0u;
+                [[unroll]] for (uint j = 0; j < 4u; ++j) {
+                    const uint k = k4 * 4u + j;
+                    const uint kk = k0 + k;
+                    int8_t v = int8_t(0);
+                    if (r < p.M && kk < p.K) {
+                        const uint bw  = (kk / 512u) * BLOCK_WORDS;
+                        const uint off = kk % 512u;
+                        const uint code = hy4c_code(a_row + bw, off);
+                        const uint at = CB_OFFSET + (VECTOR != 0u ? code * 4u + (off & 3u) : code);
+                        v = codebook[at];
+                    }
+                    w |= (uint(v) & 0xFFu) << (8u * j);
+                }
+                s_a[tid * (TILE_K / 4u) + k4] = w;
+            }
+        }
+
+        // B: quantise one 32-value activation group per output column.
+        if (tid < TILE_N) {
+            float amax = 0.0f;
+            float vals[TILE_K];
+            const bool valid = col < p.N;
+            [[unroll]] for (uint k = 0; k < TILE_K; ++k) {
+                const uint kk = k0 + k;
+                const float x = (valid && kk < p.K) ? bf32[b_row + kk] : 0.0f;
+                vals[k] = x;
+                amax = max(amax, abs(x));
+            }
+            const float d = amax > 0.0f ? amax / 127.0f : 0.0f;
+            s_bd[tid] = d;
+            [[unroll]] for (uint k4 = 0; k4 < TILE_K / 4u; ++k4) {
+                uint w = 0u;
+                [[unroll]] for (uint j = 0; j < 4u; ++j) {
+                    const uint k = k4 * 4u + j;
+                    const int8_t q = int8_t(clamp(round(vals[k] / (d > 0.0f ? d : 1.0f)), -127.0f, 127.0f));
+                    w |= (uint(q) & 0xFFu) << (8u * j);
+                }
+                s_b[tid * (TILE_K / 4u) + k4] = w;
+            }
+        }
+        barrier();
+        barrier();
+
+        coopmat<int8_t,  gl_ScopeSubgroup, TILE_M, TILE_K, gl_MatrixUseA> ma;
+        coopmat<int8_t,  gl_ScopeSubgroup, TILE_K, TILE_N, gl_MatrixUseB> mb;
+        coopmat<int32_t, gl_ScopeSubgroup, TILE_M, TILE_N, gl_MatrixUseAccumulator> mc;
+        mc = coopmat<int32_t, gl_ScopeSubgroup, TILE_M, TILE_N, gl_MatrixUseAccumulator>(0);
+        coopMatLoad(ma, s_a, 0, TILE_K, gl_CooperativeMatrixLayoutRowMajor);
+        coopMatLoad(mb, s_b, 0, TILE_K, gl_CooperativeMatrixLayoutColumnMajor);
+        mc = coopMatMulAdd(ma, mb, mc);
+        coopMatStore(mc, s_c, 0, TILE_N, gl_CooperativeMatrixLayoutRowMajor);
+        barrier();
+        [[unroll]] for (uint j = 0; j < TILE_M; ++j) {
+            acc[j] += float(s_c[j * TILE_N + tid]) * s_bd[tid];
+        }
+        barrier();
+
+        if ((step & 15u) == 15u || step + 1u == nsteps) {
+            [[unroll]] for (uint j = 0; j < TILE_M; ++j) {
+                total[j] += acc[j] * s_ws[j];
+            }
+            if (step + 1u == nsteps && col < p.N) {
+                [[unroll]] for (uint j = 0; j < TILE_M; ++j) {
+                    const uint rr = row0 + j;
+                    if (rr < p.M) {
+                        outv[bat * p.batch_stride_d + col * p.stride_d + rr] = total[j];
+                    }
+                }
+            }
+        }
+    }
+}

@@ -9,7 +9,7 @@ Read from the tree, not assumed:
 
 | piece | where | note |
 |---|---|---|
-| The model list | `setup.py` `MODELS`, `FAMILIES`, `OWN_PATH_FAMILIES` | `FAMILIES` = packed Flash-Next files; `OWN_PATH_FAMILIES` = a GGUF the engine reads as it is (Qwen3.6 today) |
+| The model list | `setup.py` `MODELS`, `FAMILIES`, `OWN_PATH_FAMILIES` | `FAMILIES` = packed Flash-Next files; `OWN_PATH_FAMILIES` = a GGUF the engine reads as it is (Qwen4 today) |
 | Hugging Face | `hf(repo)` = `{HF_ENDPOINT or huggingface.co}/{repo}/resolve/{revision}/` | revision from `HF_REVISIONS`; files verified against `REPO_PINS` / `REV_PINS` |
 | ModelScope | `ms_endpoint()`, `ms_url(repo, path)` = `{MS}/models/{repo}/resolve/master/{path}`, `ms_meta(repo, path)` | already used when `model_source() == "modelscope"`; verification uses **ModelScope's own published SHA-256**, so a mirror needs no pin of ours |
 | Source choice | `model_source()`, `--source`, `STRATA_SOURCE` | `auto` means Hugging Face today |
@@ -108,7 +108,7 @@ else is invisible). Three additions:
 - No download of the Edge0 120B pack, and none of the 145B pack.
 - No new download machinery: `download`, `verify_sha256`, `ms_meta` and the `.done`/`.bad` marks are reused as they are.
 - No new "unsupported" mechanism: DeepSeek uses the sentence the feed already has.
-- No removal of Qwen3.6-35B-A3B: it stays an own-path family with its three sizes.
+- Qwen3.6-35B-A3B is retired; Qwen4-35B-A3B is the own-path family with its three sizes. Ornith-1.5 is retired too.
 
 ## Branding, taken from the official repositories
 
@@ -200,7 +200,7 @@ the screen a person looks at.
 
 | piece | state |
 |---|---|
-| the library's groups | four, in order: Qwen3.8-Flash-Next, Qwen3.6-35B-A3B, **Edge0**, **Hy4 flash**, then the signed feed's models |
+| the library's groups | four, in order: Qwen3.8-Flash-Next, Qwen4-35B-A3B, **Edge0**, **Hy4 flash**, then the signed feed's models |
 | version labels | Edge0's builds read `145B · Q3_K` and `120B · Q3_K`; Hy4's one size reads `Compact` |
 | the family mark | `BrandMark` draws the brand's own file when it is in `public/brand/`, else the family's glyph from the sprite; the switch's trigger and its menu rows both use it |
 | the icons | two glyphs of this build's drawing (`family-edge0`, `family-hy`) so nothing has to recolour a brand mark; the official files sit beside them and win when present |

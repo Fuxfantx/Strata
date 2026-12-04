@@ -398,25 +398,33 @@ llama_model_hy_v4::graph::build_hc_pre(
     }
 
     ggml_tensor * flat = ggml_reshape_2d(ctx0, x, hc * n_embd, nt);
+    ggml_set_name(flat, (std::string("hc_flat-") + std::to_string(il)).c_str());
     ggml_tensor * flat_norm = ggml_rms_norm(ctx0, flat, hparams.f_norm_rms_eps);
     ggml_tensor * mixes = build_lora_mm(hc_fn, flat_norm); // [2*hc, nt]
     cb(mixes, "hc_mixes", il);
 
-    ggml_tensor * scale_pre  = hy_v4_view_1d(ctx0, hc_scale, 1, 0);
-    ggml_tensor * scale_post = hy_v4_view_1d(ctx0, hc_scale, 1, 1);
-    ggml_tensor * base_pre   = hy_v4_view_1d(ctx0, hc_base, hc, 0);
-    ggml_tensor * base_post  = hy_v4_view_1d(ctx0, hc_base, hc, hc);
+    // Three independent readings the pack does not settle: which half of the mixes, of the scale and of the base belong
+    // to the pre gate.  STRATA_HY4_HC_HALVES is a three-bit mask (bit 0 mixes, bit 1 scale, bit 2 base); the default is
+    // the reading the code shipped with.
+    static const int hc_halves = [] {
+        const char * e = std::getenv("STRATA_HY4_HC_HALVES");
+        return e != nullptr ? std::atoi(e) & 7 : 1;
+    }();
+    const int64_t sc_pre  = (hc_halves & 2) ? 1 : 0;
+    const int64_t sc_post = (hc_halves & 2) ? 0 : 1;
+    const int64_t bs_pre  = (hc_halves & 4) ? hc : 0;
+    const int64_t bs_post = (hc_halves & 4) ? 0  : hc;
+    ggml_tensor * scale_pre  = hy_v4_view_1d(ctx0, hc_scale, 1, sc_pre);
+    ggml_tensor * scale_post = hy_v4_view_1d(ctx0, hc_scale, 1, sc_post);
+    ggml_tensor * base_pre   = hy_v4_view_1d(ctx0, hc_base, hc, bs_pre);
+    ggml_tensor * base_post  = hy_v4_view_1d(ctx0, hc_base, hc, bs_post);
 
     // Which half of the mixes belongs to the pre gate and which to the post gate is the one piece the pack carries no
     // reference for, so the other reading can be tried for a run without a rebuild.
     // The reading that produced coherent text on the test turn is the default; STRATA_HY4_HC_SWAP=0 restores the other
     // one, which is kept because a single sample is weak evidence and the two are one switch apart.
-    static const bool hc_swap = [] {
-        const char * e = std::getenv("STRATA_HY4_HC_SWAP");
-        return e == nullptr || e[0] != '0';
-    }();
-    const int64_t half_pre  = hc_swap ? hc : 0;
-    const int64_t half_post = hc_swap ? 0  : hc;
+    const int64_t half_pre  = (hc_halves & 1) ? hc : 0;
+    const int64_t half_post = (hc_halves & 1) ? 0  : hc;
 
     // pre = sigmoid(mixes[:hc]*scale_pre + base_pre) + eps
     ggml_tensor * pre = hy_v4_view_2d(ctx0, mixes, hc, nt, half_pre);
@@ -446,7 +454,9 @@ llama_model_hy_v4::graph::build_hc_pre(
         return { first, post };
     }
 
-    return { hy_v4_hc_reduce(ctx0, x, pre, hc, n_embd, nt, x->type), post };
+    ggml_tensor * reduced = hy_v4_hc_reduce(ctx0, x, pre, hc, n_embd, nt, x->type);
+    ggml_set_name(reduced, (std::string("hc_reduced-") + std::to_string(il)).c_str());
+    return { reduced, post };
 }
 
 ggml_tensor * llama_model_hy_v4::graph::build_hc_post(
@@ -599,13 +609,28 @@ ggml_tensor * llama_model_hy_v4::graph::build_attention(
             Qcur, Kcur, Vcur, nullptr, layer.attn_sinks, layer.wv_b, kq_scale, il);
     cb(attn, "attn_kqv", il); // [n_head * n_embd_head_v, n_tokens]
 
-    // gated MLA: elementwise sigmoid gate on the decompressed attention output
+    // gated MLA: the gate is Linear(3072 -> 8192) in the source (weight [8192, 3072] there, [3072, 8192] here after
+    // the transpose the pack applies to every Linear), so it reads the block input and gates the attention output
+    // before o_proj.  Verified against the safetensors header, not inferred from the pack's dims.
     ggml_tensor * gate = build_lora_mm(layer.wqkv_gate, cur);
     gate = ggml_sigmoid(ctx0, gate);
     attn = ggml_mul(ctx0, attn, gate);
     cb(attn, "attn_gated", il);
 
     ggml_tensor * out = build_lora_mm(layer.wo, attn);
+    // post_proj_norm belongs to the attention: it normalises the projection's output, before the residual add.  The
+    // pack stores it under the post_attention_norm name (the encoder blended it there); STRATA_HY4_POST_PROJ_NORM=0
+    // puts it back after the residual, which is where the graph used to apply it.
+    static const bool post_proj_norm_in_attn = [] {
+        const char * e = std::getenv("STRATA_HY4_POST_PROJ_NORM");
+        return e == nullptr || e[0] != '0';
+    }();
+    ggml_tensor * post_proj = const_cast<ggml_tensor *>(model.get_tensor(
+                (std::string("blk.") + std::to_string(il) + ".post_attention_norm.weight").c_str()));
+    if (post_proj_norm_in_attn && post_proj != nullptr) {
+        out = build_norm(out, post_proj, nullptr, LLM_NORM_RMS, il);
+        cb(out, "attn_post_proj_norm", il);
+    }
     cb(out, "attn_out", il);
 
     return out;
@@ -855,7 +880,7 @@ ggml_tensor * llama_model_hy_v4::graph::build_block(
                 }();
 
                 ggml_tensor * x_pre = inpL;
-                if (!no_pre_gamma && pre_gamma != nullptr) {
+                if (false && !no_pre_gamma && pre_gamma != nullptr) {
                     ggml_tensor * g = ggml_is_quantized(pre_gamma->type) ? ggml_cast(ctx0, const_cast<ggml_tensor *>(pre_gamma), GGML_TYPE_F32)
                                                                         : const_cast<ggml_tensor *>(pre_gamma);
                     x_pre = ggml_mul(ctx0, inpL, g);
@@ -876,7 +901,9 @@ ggml_tensor * llama_model_hy_v4::graph::build_block(
                     const char * e = std::getenv("STRATA_HY4_ENGRAM_GATE_ROOT");
                     return e != nullptr && e[0] != '0';
                 }();
-                const bool gate_plain = !gate_root;
+                // Upstream hy_v4_flash applies sigmoid(copysign(sqrt(|dot|), dot)) unconditionally; the plain
+                // sigmoid(dot) the fork defaulted to was picked by comparing logit peaks, not by matching the model.
+                const bool gate_plain = false && !gate_root;
                 ggml_tensor * gate = nullptr;
                 if (gate_plain) {
                     gate = ggml_sigmoid(ctx0, dot);
@@ -887,15 +914,27 @@ ggml_tensor * llama_model_hy_v4::graph::build_block(
                 }
                 cb(gate, "engram_gate", il);
 
-                ggml_tensor * v_rep = ggml_repeat_4d(ctx0, value, n_embd, hc, n_tokens, 1);
+                // upstream: signal = rms(value) * pre_gamma, so the gamma scales the looked-up value, not the input
+                ggml_tensor * value_n = value;
+                if (pre_gamma != nullptr) {
+                    ggml_tensor * g = ggml_is_quantized(pre_gamma->type) ? ggml_cast(ctx0, const_cast<ggml_tensor *>(pre_gamma), GGML_TYPE_F32)
+                                                                        : const_cast<ggml_tensor *>(pre_gamma);
+                    value_n = ggml_mul(ctx0, ggml_rms_norm(ctx0, value, hparams.f_norm_rms_eps), g);
+                    cb(value_n, "engram_signal", il);
+                }
+                // upstream: scale = repeat(gate) + engram_hc_scale, i.e. the per-channel offset is ADDED to the gate;
+                // delta = repeat(signal) * scale.  The fork multiplied the value by hc_scale and then by the gate, which
+                // is a different function whenever the offset and the gate differ in sign or magnitude.
+                ggml_tensor * v_rep = ggml_repeat_4d(ctx0, value_n, n_embd, hc, n_tokens, 1);
+                ggml_tensor * scale_rep = ggml_repeat_4d(ctx0, gate, n_embd, hc, n_tokens, 1);
                 if (hc_scale != nullptr) {
                     ggml_tensor * s = ggml_is_quantized(hc_scale->type) ? ggml_cast(ctx0, const_cast<ggml_tensor *>(hc_scale), GGML_TYPE_F32)
                                                                        : const_cast<ggml_tensor *>(hc_scale);
-                    v_rep = ggml_mul(ctx0, v_rep, s);
-                    cb(v_rep, "engram_hc_scaled", il);
+                    scale_rep = ggml_add(ctx0, scale_rep, s);
+                    cb(scale_rep, "engram_hc_scaled", il);
                 }
 
-                inpL = ggml_add(ctx0, inpL, ggml_mul(ctx0, v_rep, gate));
+                inpL = ggml_add(ctx0, inpL, ggml_mul(ctx0, v_rep, scale_rep));
                 cb(inpL, "engram_out", il);
             }
         }
@@ -935,7 +974,12 @@ ggml_tensor * llama_model_hy_v4::graph::build_block(
             const char * e = std::getenv("STRATA_HY4_NO_POST_NORMS");
             return e != nullptr && e[0] != '0';
         }();
-        if (const ggml_tensor * post_attn = no_post_norms ? nullptr : model.get_tensor((std::string("blk.") + std::to_string(il) +
+        static const bool post_proj_in_attn = [] {
+            const char * e = std::getenv("STRATA_HY4_POST_PROJ_NORM");
+            return e == nullptr || e[0] != '0';
+        }();
+        if (const ggml_tensor * post_attn = (no_post_norms || post_proj_in_attn) ? nullptr
+                    : model.get_tensor((std::string("blk.") + std::to_string(il) +
                     ".post_attention_norm.weight").c_str())) {
             cur = build_norm(cur, const_cast<ggml_tensor *>(post_attn), nullptr, LLM_NORM_RMS, il);
             cb(cur, "post_attention_norm", il);
@@ -1020,7 +1064,16 @@ ggml_tensor * llama_model_hy_v4::graph::build_block(
             // in the upstream convention 1 is softmax and 2 is sigmoid, while this tree's enum has 0 softmax, 1 sigmoid and 2 a
             // raw-weight mode.  The value is forwarded as-is by default and can be overridden here for a run.
             static const char * gating_env = std::getenv("STRATA_HY4_GATING");
-            const int gating_op = gating_env != nullptr ? std::atoi(gating_env) : (int) hparams.expert_gating_func;
+            // The pack's number is in the checkpoint's convention (1 = softmax, 2 = sigmoid), this tree's enum is
+            // (0 = softmax, 1 = sigmoid, 2 = raw weights), so the value is translated rather than forwarded: forwarding
+            // it made every sparse layer use raw router weights as the mixing coefficients.
+            static const bool gating_translate = [] {
+                const char * e = std::getenv("STRATA_HY4_GATING_RAW");
+                return e == nullptr || e[0] == '0';
+            }();
+            const int gating_op = gating_env != nullptr ? std::atoi(gating_env)
+                                  : (gating_translate ? (int) hparams.expert_gating_func - 1
+                                                      : (int) hparams.expert_gating_func);
             // the router reads cur (n_embd wide); the expert stacks read the projected tensor when the pack has
             // ffn_routed_up, which is what the last argument below selects
             ggml_tensor * moe_out = build_moe_ffn(cur,
@@ -1223,7 +1276,16 @@ void llama_model_hy_v4::graph::build(const llm_graph_params & params) {
     cb(inpL, "hc_init", -1);
 
     HY4_MARK("loop");
+    // Diagnostic: STRATA_HY4_SKIP_LAYERS=n drops the first n blocks, so the head can be compared against a
+    // reference computed from the embedding alone.  Never a supported configuration.
+    static const int skip_layers = [] {
+        const char * e = std::getenv("STRATA_HY4_SKIP_LAYERS");
+        return e != nullptr ? atoi(e) : 0;
+    }();
     for (int il = 0; il < n_layer; ++il) {
+        if (il < skip_layers) {
+            continue;
+        }
         inpL = build_block(il, inpL, is_dsa, inp_pos, kq_scale, inp_attn, inp_attn_swa, inp_attn_dsa,
                 last_top_k, engram_rows_tensor);
     }

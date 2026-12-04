@@ -238,14 +238,6 @@ static bool is_pow2(uint32_t x) { return x > 1 && (x & (x-1)) == 0; }
 #define PARAM_BLOCK_STRIDE  256
 #define PARAM_BLOCK_SLOTS   8192
 
-// binding of the IQ1/IQ2/IQ3 grid tables (see vk_iq_grids).  It is written once per descriptor set and never changes.
-// b12927 gives it the slot after the parameters; PARAM_BLOCK_BINDING owns MAX_PARAMETER_COUNT here, so it moves up one.
-#define IQ_GRID_BINDING (MAX_PARAMETER_COUNT + 1)
-
-// bindings in the descriptor set layout shared by all pipelines: 0..11 buffers, 12 the dynamic parameter block, 13 the
-// IQ grid tables.
-#define NUM_DESCRIPTOR_BINDINGS (MAX_PARAMETER_COUNT + 2)
-
 #define MAX_FUSED_ADDS (MAX_PARAMETER_COUNT - 3)
 
 struct vk_pipeline_struct;
@@ -525,24 +517,21 @@ static constexpr uint32_t fwht_max_subgroup_n    = 512;
 static constexpr uint32_t fwht_max_subgroup_el_w = 64;
 static constexpr uint32_t fwht_rows              = 4;
 
-template <ggml_op NormOp>
 static constexpr std::initializer_list<ggml_op> topk_moe_early_softmax_norm{ GGML_OP_SOFT_MAX, GGML_OP_RESHAPE,  GGML_OP_ARGSORT,
                                                                              GGML_OP_VIEW,     GGML_OP_GET_ROWS, GGML_OP_RESHAPE,
-                                                                             GGML_OP_SUM_ROWS, NormOp,    GGML_OP_DIV,
+                                                                             GGML_OP_SUM_ROWS, GGML_OP_CLAMP,    GGML_OP_DIV,
                                                                              GGML_OP_RESHAPE };
 
-template <ggml_op NormOp>
 static constexpr std::initializer_list<ggml_op> topk_moe_sigmoid_norm_bias{ GGML_OP_UNARY,    GGML_OP_RESHAPE,  GGML_OP_ADD,
                                                                             GGML_OP_ARGSORT,  GGML_OP_VIEW,     GGML_OP_GET_ROWS,
-                                                                            GGML_OP_RESHAPE,  GGML_OP_SUM_ROWS, NormOp,
+                                                                            GGML_OP_RESHAPE,  GGML_OP_SUM_ROWS, GGML_OP_CLAMP,
                                                                             GGML_OP_DIV,      GGML_OP_RESHAPE };
 
-template <ggml_op NormOp>
 static constexpr std::initializer_list<ggml_op> topk_moe_sqrt_softplus_norm_bias{ GGML_OP_UNARY,    GGML_OP_SQRT,
                                                                                   GGML_OP_RESHAPE,  GGML_OP_ADD,
                                                                                   GGML_OP_ARGSORT,  GGML_OP_VIEW,
                                                                                   GGML_OP_GET_ROWS, GGML_OP_RESHAPE,
-                                                                                  GGML_OP_SUM_ROWS, NormOp,
+                                                                                  GGML_OP_SUM_ROWS, GGML_OP_CLAMP,
                                                                                   GGML_OP_DIV,      GGML_OP_RESHAPE };
 
 static constexpr std::initializer_list<ggml_op> topk_moe_early_softmax     { GGML_OP_SOFT_MAX, GGML_OP_RESHAPE,  GGML_OP_ARGSORT,
@@ -597,9 +586,9 @@ static constexpr std::initializer_list<std::array<int, 3>> topk_moe_early_softma
     { 4, 1, 3 }, // get_rows->src[1] == view
     { 5, 0, 4 }, // reshape->src[0]  == get_rows
     { 6, 0, 5 }, // sum_rows->src[0] == reshape
-    { 7, 0, 6 }, // denom->src[0]    == sum_rows
+    { 7, 0, 6 }, // clamp->src[0]    == sum_rows
     { 8, 0, 5 }, // div->src[0]      == reshape
-    { 8, 1, 7 }, // div->src[1]      == denom
+    { 8, 1, 7 }, // div->src[1]      == clamp
     { 9, 0, 8 }, // reshape->src[0]  == div
 };
 
@@ -612,9 +601,9 @@ static constexpr std::initializer_list<std::array<int, 3>> topk_moe_sigmoid_norm
     { 5, 1, 4 }, // get_rows->src[1] == view
     { 6, 0, 5 }, // reshape->src[0]  == get_rows
     { 7, 0, 6 }, // sum_rows->src[0] == reshape
-    { 8, 0, 7 }, // denom->src[0]    == sum_rows
+    { 8, 0, 7 }, // clamp->src[0]    == sum_rows
     { 9, 0, 6 }, // div->src[0]      == reshape
-    { 9, 1, 8 }, // div->src[1]      == denom
+    { 9, 1, 8 }, // div->src[1]      == clamp
     {10, 0, 9 }, // reshape->src[0]  == div
 };
 
@@ -628,9 +617,9 @@ static constexpr std::initializer_list<std::array<int, 3>> topk_moe_sqrt_softplu
     { 6, 1, 5 }, // get_rows->src[1] == view
     { 7, 0, 6 }, // reshape->src[0]  == get_rows
     { 8, 0, 7 }, // sum_rows->src[0] == reshape
-    { 9, 0, 8 }, // denom->src[0]    == sum_rows
+    { 9, 0, 8 }, // clamp->src[0]    == sum_rows
     {10, 0, 7 }, // div->src[0]      == reshape
-    {10, 1, 9 }, // div->src[1]      == denom
+    {10, 1, 9 }, // div->src[1]      == clamp
     {11, 0,10 }, // reshape->src[0]  == div
 };
 
@@ -879,8 +868,6 @@ struct vk_device_struct {
     vk_pipeline pipeline_add2_f32;
     vk_pipeline pipeline_touch_f32;
     vk_pipeline pipeline_dup_rows_f16;
-    // scaled matmul epilogue (b12927): applies the weight scale when the fold into the mat-vec kernel cannot run
-    vk_pipeline pipeline_mul_mat_scale_f32;
     vk_pipeline pipeline_quantize_q8_1_x4;
 
     vk_pipeline pipeline_dequant[GGML_TYPE_COUNT];
@@ -898,11 +885,9 @@ struct vk_device_struct {
     vk_pipeline pipeline_mul_mat_vec_hy4c[4];
     // Uniform-codebook probe variants (integer dot over a packed q8_1 activation), same type order.  Only CSQ8/CSQ4
     // are filled; null when the device cannot create them.
-    vk_pipeline pipeline_mul_mat_vec_hy4c_dp4a[4];
     // Routed-expert matvec for the same four code types; null when the device cannot reduce with subgroups.
     vk_pipeline pipeline_mul_mat_vec_hy4c_id[4];
     // Uniform-codebook probe variants of the routed-expert matvec, same type order; only CSQ8/CSQ4 are filled.
-    vk_pipeline pipeline_mul_mat_vec_hy4c_id_dp4a[4];
     // Routed-expert matvec with several output rows per workgroup, same type order; null when the device cannot
     // reduce with subgroups.  Only the VQ types pack (ten rows per 64-lane workgroup); the CSQ entries stay null.
     vk_pipeline pipeline_mul_mat_vec_hy4c_id_rows[4];
@@ -910,7 +895,8 @@ struct vk_device_struct {
     // output row and one 64-column tile, so wg_denoms is {1,64,1}; null when the device cannot create it.
     // Hy4c prefill 2D tile matmul, same type order: one workgroup owns an 8x32 tile, so wg_denoms is {8,32,1}.  The
     // the direct matmul stays the fallback for a dispatch this one cannot take.
-    vk_pipeline pipeline_matmul_hy4c_2dtile[4];
+    vk_pipeline pipeline_matmul_hy4c_cm[4];
+vk_pipeline pipeline_matmul_hy4c_2dtile[4];
     // Routed-expert prefill tile, same type order: one workgroup owns eight output rows of one expert and a
     // 8-assignment tile of the count_experts grouping, so wg_denoms is {8,8,1}.  Null when the tile cannot be created.
     vk_pipeline pipeline_matmul_hy4c_id[4];
@@ -954,8 +940,8 @@ vk_pipeline pipeline_multi_add[MAX_FUSED_ADDS];
     vk_pipeline pipeline_roll_f32;
     vk_pipeline pipeline_repeat_i32, pipeline_repeat_back_f32;
     vk_pipeline pipeline_repeat_i16;
-    vk_pipeline pipeline_cpy_32, pipeline_cpy_32_dstcontig, pipeline_cpy_f32_f16, pipeline_cpy_16, pipeline_cpy_f16_f32, pipeline_cpy_f32_bf16, pipeline_cpy_bf16_f32, pipeline_cpy_bf16_f16, pipeline_cpy_8, pipeline_cpy_f8_e4m3_f16, pipeline_cpy_f32_i32, pipeline_cpy_i32_f32;
-    vk_pipeline pipeline_contig_cpy_32, pipeline_contig_cpy_32_vec4, pipeline_contig_cpy_f32_f16, pipeline_contig_cpy_16, pipeline_contig_cpy_f16_f32, pipeline_contig_cpy_f32_bf16, pipeline_contig_cpy_bf16_f32, pipeline_contig_cpy_bf16_f16, pipeline_contig_cpy_8, pipeline_contig_cpy_f8_e4m3_f16, pipeline_contig_cpy_f32_i32, pipeline_contig_cpy_i32_f32;
+    vk_pipeline pipeline_cpy_32, pipeline_cpy_32_dstcontig, pipeline_cpy_f32_f16, pipeline_cpy_16, pipeline_cpy_f16_f32, pipeline_cpy_f32_bf16, pipeline_cpy_bf16_f32, pipeline_cpy_bf16_f16, pipeline_cpy_f32_i32, pipeline_cpy_i32_f32;
+    vk_pipeline pipeline_contig_cpy_32, pipeline_contig_cpy_32_vec4, pipeline_contig_cpy_f32_f16, pipeline_contig_cpy_16, pipeline_contig_cpy_f16_f32, pipeline_contig_cpy_f32_bf16, pipeline_contig_cpy_bf16_f32, pipeline_contig_cpy_bf16_f16, pipeline_contig_cpy_f32_i32, pipeline_contig_cpy_i32_f32;
     vk_pipeline pipeline_cpy_f32_quant[GGML_TYPE_COUNT];
     vk_pipeline pipeline_cpy_quant_f32[GGML_TYPE_COUNT];
     vk_pipeline pipeline_cpy_transpose_16, pipeline_cpy_transpose_32;
@@ -1031,7 +1017,6 @@ vk_pipeline pipeline_multi_add[MAX_FUSED_ADDS];
     vk_pipeline pipeline_leaky_relu[2];
     vk_pipeline pipeline_silu_back_f32;
     vk_pipeline pipeline_soft_max_f32, pipeline_soft_max_f32_f16;
-    vk_pipeline pipeline_soft_max_short_f32, pipeline_soft_max_short_f32_f16;
     vk_pipeline pipeline_soft_max_f32_wg512, pipeline_soft_max_f32_f16_wg512;
     vk_pipeline pipeline_soft_max_back_f32;
 
@@ -1050,7 +1035,6 @@ vk_pipeline pipeline_multi_add[MAX_FUSED_ADDS];
     vk_pipeline pipeline_topk_radix_f32;
     vk_pipeline pipeline_topk_radix_qsa; // qwen4 QSA indexer fusion (f16 mask)
     vk_pipeline pipeline_sum_rows_f32;
-    vk_pipeline pipeline_sum_rows_short_f32;
     vk_pipeline pipeline_cross_entropy_loss_f32, pipeline_cross_entropy_loss_f32_wg512;
     vk_pipeline pipeline_cross_entropy_loss_back_f32, pipeline_cross_entropy_loss_back_f32_wg512;
     vk_pipeline pipeline_fwht_f32[num_fwht_pipelines];
@@ -1155,8 +1139,6 @@ vk_pipeline pipeline_ssm_conv_nc4_bias_silu_f32;
 
     vk::Fence fence;
     vk_buffer sync_staging;
-
-    vk_buffer iq_grid_buf;
 
     ggml_backend_buffer_type buffer_type;
 
@@ -1284,13 +1266,8 @@ typedef std::vector<vk_submission> vk_sequence;
 #define MAT_VEC_FUSION_FLAGS_SCALE0 0x4
 
 #define MAT_VEC_FUSION_FLAGS_SCALE1 0x8
-// fused GGML_OP_SCALE: d = d * scale0 + bias0, values from the op params (non-ID matvec only).  0x80 keeps it clear of
-// b12927's weight-scale bits (0x10/0x20/0x40), which the matvec shaders test on the same fusion_flags field.
-#define MAT_VEC_FUSION_FLAGS_DSCALE 0x80
-
-#define MAT_VEC_FUSION_FLAGS_WEIGHT_SCALE 0x10
-#define MAT_VEC_FUSION_FLAGS_WEIGHT_SCALE_VEC 0x20
-#define MAT_VEC_FUSION_FLAGS_WEIGHT_SCALE_2D 0x40
+// fused GGML_OP_SCALE: d = d * scale0 + bias0, values from the op params (non-ID matvec only)
+#define MAT_VEC_FUSION_FLAGS_DSCALE 0x10
 
 struct vk_staging_memcpy {
     vk_staging_memcpy(void * _dst, const void * _src, size_t _n) : dst(_dst), src(_src), n(_n) {}
@@ -1466,6 +1443,7 @@ struct ggml_backend_vk_context {
     vk_buffer prealloc_x, prealloc_y, prealloc_split_k, prealloc_add_rms_partials, sync_staging;
     // Hy4c block types: one codebook for the device (780 floats) and one scale plane per weight tensor.
     vk_buffer hy4c_codebook;
+vk_buffer hy4c_codebook_i8;
     std::unordered_map<const void *, vk_buffer> hy4c_scales;
     vk::Fence fence, almost_ready_fence;
     bool submit_pending {};

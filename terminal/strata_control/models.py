@@ -331,36 +331,6 @@ def _candidate_by_header(shards: list[Path], tensors: int, payload: int, experts
     return None
 
 
-def _qwen36_candidate(shards: list[Path], issues: list[str], notes: list[str]) -> dict | None:
-    """A qwen35moe file set (#5869): every tensor's type checked against what the Qwen3.6 engine's loader takes (strata_control/q36_types.py);
-    any tensor it would refuse makes the set unsupported (the existing words), otherwise family qwen36 at the size setup installs it as.
-    An Ornith-1.5-35B file runs on the same engine path, so it is read as family ornith with its own sizes (strata_control/ornith_types.py)."""
-    from strata_control import gguf_preflight, q36_types, ornith_types
-    types: dict[str, int] = {}
-    try:
-        for item in shards:
-            types.update(gguf_preflight.tensor_types(item))
-    except ProfileError as exc:
-        issues.append(f"{shards[0].name}: {exc}")
-        return None
-    if q36_types.problems(types) or len(shards) != 1:      # the engine reads one GGUF file
-        issues.append("unsupported_or_missing_architecture")
-        return None
-    # the family by the file's own name first: Ornith's files are the same architecture under their own names and sizes
-    is_ornith = str(shards[0].name).lower().startswith("ornith-1.5-35b")
-    table = ornith_types if is_ornith else q36_types
-    family = table.FAMILY
-    model, published = table.size_for(shards[0].name, types)
-    if not published:
-        notes.append(f"These files are not exactly a build Strata has tested; they have the layout of {family} "
-                     f"{model}, so Strata uses them as that model. Check a few answers before you rely on them.")
-    from tools.gguf_reader import GGML_TYPES
-    experts = sorted({GGML_TYPES.get(t, str(t)) for n, t in types.items() if n.endswith("_exps.weight")})
-    return {"family": family, "model": model, "basis": "qwen35moe_engine_types" if not published else "published_file_name",
-            "expected_expert_types": experts, "expected_tensor_count": len(types),
-            "setup_args_hint": ["--family", family, "--model", model, "--gguf-dir", str(shards[0].parent)]}
-
-
 def _custom_candidate_info(candidate: dict | None, *, official: bool, suggestion: str, kind: str) -> None:
     """Say on the candidate whether this is a custom build (files of a family Strata runs that Strata did not publish: a fine-tune, a merge, another
     maker's quantization) and what to call it. The family and size in `candidate` stay what Strata runs the files as (`base_family`, `base_model`)."""
@@ -456,7 +426,7 @@ ISSUE_WORDS = {
 # the checker's own sentences about one file, in words
 #: GGUF architectures this engine implements and that a user may point at a file on disk.  The list is the engine's, not the
 #: model catalogue's: a family here can be chosen from disk even when Strata does not download it.
-ENGINE_ARCHITECTURES = ("qwen4exp", "qwen35moe", "qwen35", "hy_v4_flash")
+ENGINE_ARCHITECTURES = ("qwen4exp", "qwen35", "hy_v4_flash")
 
 #: Of those, the families whose packs carry a companion file next to the model: the companion declares the family and
 #: has no tokenizer, and it is not a shard.  Only these may be skipped - for any other family a second file without a
@@ -557,8 +527,8 @@ UNSUPPORTED_MODEL_TYPE = ("This model type isn't supported by the Strata engine.
 # (name, size in bytes) as setup.py pins them: setup would delete a file of that name with another size, so only an exact
 # match is called "the official one".
 PINNED_PROJECTORS = {"mmproj-qwen3.8-flash-next-bf16.gguf": 907543008, "mmproj-f16.gguf": 899283584,
-                     # Swift 1.5 and Ornith-1.5-35B ship their own reader beside their weights (setup.py's SWIFT_FILES, ORNITH_FILES)
-                     "mmproj-swift-qwen3.8-flash-next-bf16.gguf": 907543520, "mmproj-ornith-1.5-35b-bf16.gguf": 902822240,
+                     # Swift 1.5 ships its own reader beside its weights (setup.py's SWIFT_FILES)
+                     "mmproj-swift-qwen3.8-flash-next-bf16.gguf": 907543520,
                      # Ternary Bonsai (downloaded with its model): two readers, both qwen3vl_merger at 5120
                      "mmproj-ternary-bonsai-2.5-27b-bf16.gguf": 931145856, "mmproj-ternary-bonsai-2.5-27b-q8_0.gguf": 629246976,
                      "mmproj-ternary-bonsai-2-27b-bf16.gguf": 931145856, "mmproj-ternary-bonsai-2-27b-q8_0.gguf": 629246976}
@@ -876,14 +846,11 @@ def plan_import(raw_path: str) -> dict:
             observed_payload += int(inspected.get("payload_bytes_required") or 0)
             if inspected["architecture"] is not None and inspected["architecture"] not in ENGINE_ARCHITECTURES:
                 issues.append(f"{item.name}: unsupported_architecture")
-    q36_candidate = None
     total_bytes = sum(item["bytes"] for item in files)
     model_dir = shards[0].parent
     if metadata is not None:
         arch = metadata["architecture"]
-        if arch == "qwen35moe" and not issues:
-            q36_candidate = _qwen36_candidate(shards, issues, notes)       # #5869: Qwen3.6-35B-A3B (and Ornith-1.5-35B-A3B), the files its engine loads
-        elif arch not in ENGINE_ARCHITECTURES:
+        if arch not in ENGINE_ARCHITECTURES:
             issues.append("unsupported_or_missing_architecture")
         if metadata["tokenizer_model"] != "gpt2" or not metadata["tokenizer_tokens_present"] or \
                 not metadata["tokenizer_merges_present"]:
@@ -902,7 +869,7 @@ def plan_import(raw_path: str) -> dict:
         messages.append(UNSUPPORTED_MODEL_TYPE)
     elif projectors:
         messages.extend(p["plain"] for p in projectors)
-    candidate = q36_candidate or (_candidate_selection(shards) if not (metadata and metadata["architecture"] == "qwen35moe") else None)
+    candidate = _candidate_selection(shards)
     if candidate is None and metadata is not None and not issues and metadata["architecture"] == "qwen4exp":
         candidate = _candidate_by_header(shards, observed_tensor_count, observed_payload, observed_experts)
         if candidate is None:

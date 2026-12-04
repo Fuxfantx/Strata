@@ -221,7 +221,7 @@ llama_context::llama_context(
 
     // delta-net rollback keeps one state and the inputs of the last ubatch; the gdn op replays the kept tokens before the new ones
     cparams.rs_replay = cparams.n_rs_seq > 0 && (
-            model.arch == LLM_ARCH_QWEN35 || model.arch == LLM_ARCH_QWEN35MOE || model.arch == LLM_ARCH_QWEN4EXP ||
+            model.arch == LLM_ARCH_QWEN35 || model.arch == LLM_ARCH_QWEN4EXP ||
             model.arch == LLM_ARCH_CLOVER_MOE ||
             // KDA
             model.arch == LLM_ARCH_KIMI_K3 || model.arch == LLM_ARCH_KIMI_K31 || model.arch == LLM_ARCH_GLM5_NEXT ||
@@ -336,9 +336,12 @@ llama_context::llama_context(
     }
 
     // The fused hc pre path is forced on: the old STRATA_NO_FUSED_HC isolation knob is not honored.
-    cparams.fused_dsv4_hc_pre  = true;
+    // the fused hyper-connection ops are opt-out while the Engram write is being brought up: a graph that carries
+    // the extra row inputs is the one arrangement they have not been exercised with
+    const bool no_fused_hc = std::getenv("STRATA_HY4_NO_FUSED_HC") != nullptr;
+    cparams.fused_dsv4_hc_pre  = !no_fused_hc;
     cparams.fused_dsv4_hc_comb = true;
-    cparams.fused_dsv4_hc_post = true;
+    cparams.fused_dsv4_hc_post = !no_fused_hc;
     cparams.auto_fhc           = true;
 
     // only the indexer models build this mask, skip the probe for the others
@@ -375,7 +378,6 @@ llama_context::llama_context(
 
     cparams.op_offload     = params.op_offload;
     cparams.kv_unified     = params.kv_unified;
-    cparams.kv_quantized   = ggml_is_quantized(params.type_k) || ggml_is_quantized(params.type_v);
 
     // the Hy4 flash pools gather their members from a single KV stream
     if (model.arch == LLM_ARCH_HY_V4_FLASH && !cparams.kv_unified && cparams.n_seq_max > 1) {
@@ -1211,30 +1213,6 @@ float * llama_context::get_embeddings_seq(llama_seq_id seq_id) {
     return it->second.data();
 }
 
-float * llama_context::get_embeddings_span(int32_t span) {
-    auto it = embd_span.find(span);
-    if (it == embd_span.end()) {
-        return nullptr;
-    }
-
-    return it->second.data();
-}
-
-void llama_context::output_embd_spans(const llama_ubatch & ubatch, ggml_tensor * t_embd_span) {
-    ggml_backend_t backend_embd = ggml_backend_sched_get_tensor_backend(sched.get(), t_embd_span);
-    GGML_ASSERT(backend_embd != nullptr);
-
-    const auto spans = llama_ubatch_get_spans(ubatch);
-    GGML_ASSERT((int64_t) spans.size() <= t_embd_span->ne[1]);
-
-    const size_t n_row = t_embd_span->ne[0];
-    for (size_t s = 0; s < spans.size(); ++s) {
-        auto & out = embd_span[spans[s].id];
-        out.resize(n_row);
-        ggml_backend_tensor_get_async(backend_embd, t_embd_span, out.data(), s*n_row*sizeof(float), n_row*sizeof(float));
-    }
-}
-
 float * llama_context::get_embeddings_nextn() {
     output_reorder();
 
@@ -1996,11 +1974,6 @@ int llama_context::encode(const llama_batch_ext & batch_inp) {
         return -1;
     }
 
-    if (llm_graph_pools_spans(cparams) && balloc->get_n_spans() > LLAMA_MAX_POOL_SPANS) {
-        LLAMA_LOG_ERROR("%s: too many spans to pool, n_spans = %u > %d\n", __func__, balloc->get_n_spans(), LLAMA_MAX_POOL_SPANS);
-        return -1;
-    }
-
     const uint32_t n_tokens = balloc->get_n_tokens();
 
     // [TAG_NO_CACHE_PAD]
@@ -2016,11 +1989,10 @@ int llama_context::encode(const llama_batch_ext & batch_inp) {
 
     // TODO: this clear of the buffer can easily be forgotten - need something better
     // sync first so any in-flight async copies into embd_seq complete before it is freed
-    if (!embd_seq.empty() || !embd_span.empty()) {
+    if (!embd_seq.empty()) {
         synchronize();
     }
     embd_seq.clear();
-    embd_span.clear();
 
     if (t_compute_start_us == 0) {
         t_compute_start_us = ggml_time_us();
@@ -2070,8 +2042,6 @@ int llama_context::encode(const llama_batch_ext & batch_inp) {
     auto * t_embd    = res->get_embd_pooled() ? res->get_embd_pooled() : res->get_embd();
     auto * t_h_nextn = cparams.embeddings_nextn ? res->get_h_nextn() : nullptr;
 
-    auto * t_embd_span = ubatch.span ? res->get_embd_span() : nullptr;
-
     // extract logits
     if (logits.data && t_logits) {
         ggml_backend_t backend_res = ggml_backend_sched_get_tensor_backend(sched.get(), t_logits);
@@ -2082,9 +2052,7 @@ int llama_context::encode(const llama_batch_ext & batch_inp) {
     }
 
     // extract embeddings
-    if (embd.data && t_embd_span) {
-        output_embd_spans(ubatch, t_embd_span);
-    } else if (embd.data && t_embd) {
+    if (embd.data && t_embd) {
         ggml_backend_t backend_embd = ggml_backend_sched_get_tensor_backend(sched.get(), t_embd);
         GGML_ASSERT(backend_embd != nullptr);
 
@@ -2318,27 +2286,14 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
 
     GGML_ASSERT(n_tokens_all <= cparams.n_batch);
 
-    if (llm_graph_pools_spans(cparams) && balloc->get_n_spans() > LLAMA_MAX_POOL_SPANS) {
-        LLAMA_LOG_ERROR("%s: too many spans to pool, n_spans = %u > %d\n", __func__, balloc->get_n_spans(), LLAMA_MAX_POOL_SPANS);
-        return -1;
-    }
-
-    // a span cannot be split over two ubatches
-    if (output_all && balloc->has_spans() && n_tokens_all > cparams.n_ubatch) {
-        LLAMA_LOG_ERROR("%s: a batch with spans is read in one pass, n_tokens = %u > n_ubatch = %u, increase n_ubatch (-ub)\n",
-                __func__, n_tokens_all, cparams.n_ubatch);
-        return -1;
-    }
-
     GGML_ASSERT((cparams.causal_attn || cparams.n_ubatch >= n_tokens_all) && "non-causal attention requires n_ubatch >= n_tokens");
 
     // TODO: this clear of the buffer can easily be forgotten - need something better
     // sync first so any in-flight async copies into embd_seq complete before it is freed
-    if (!embd_seq.empty() || !embd_span.empty()) {
+    if (!embd_seq.empty()) {
         synchronize();
     }
     embd_seq.clear();
-    embd_span.clear();
 
     if (t_compute_start_us == 0) {
         t_compute_start_us = ggml_time_us();
@@ -2515,8 +2470,6 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
             t_embd = res->get_embd_pooled();
         }
 
-        auto * t_embd_span = cparams.embeddings && ubatch.span ? res->get_embd_span() : nullptr;
-
         // extract logits
         if (logits.data && t_logits && n_outputs > 0 && needs_raw_logits(ubatch, sampling.samplers)) {
             ggml_backend_t backend_res = ggml_backend_sched_get_tensor_backend(sched.get(), t_logits);
@@ -2533,9 +2486,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         }
 
         // extract embeddings
-        if (embd.data && t_embd_span) {
-            output_embd_spans(ubatch, t_embd_span);
-        } else if (embd.data && t_embd && n_outputs > 0) {
+        if (embd.data && t_embd && n_outputs > 0) {
             ggml_backend_t backend_embd = ggml_backend_sched_get_tensor_backend(sched.get(), t_embd);
             GGML_ASSERT(backend_embd != nullptr);
 
@@ -2886,6 +2837,89 @@ uint32_t llama_context::output_reserve(int32_t n_outputs) {
 }
 
 
+// Diagnostic tensor dump: STRATA_DUMP_TENSORS is a '|'-separated list of name substrings ("*" dumps everything),
+// STRATA_DUMP_DIR the output directory.  One file per matching node plus an index line with shape and type, so a
+// mismatch between the graph and a reference implementation can be traced to the first node that differs.  Off by
+// default; it copies tensor data through the host, which is far too slow to leave on.
+static void hy4_dump_graph_tensors(ggml_cgraph * gf) {
+    const char * want = std::getenv("STRATA_DUMP_TENSORS");
+    if (want == nullptr || want[0] == '\0') {
+        return;
+    }
+    static int calls = 0;
+    const bool every = std::getenv("STRATA_DUMP_EVERY") != nullptr;
+    if (calls++ > 0 && !every) {
+        return;
+    }
+    const char * dir_env = std::getenv("STRATA_DUMP_DIR");
+    const std::string dir = dir_env != nullptr ? dir_env : ".";
+    std::vector<std::string> pats;
+    {
+        std::string s(want);
+        size_t at = 0;
+        while (at <= s.size()) {
+            const size_t nx = s.find('|', at);
+            pats.push_back(s.substr(at, nx == std::string::npos ? std::string::npos : nx - at));
+            if (nx == std::string::npos) break;
+            at = nx + 1;
+        }
+    }
+    const bool all = pats.size() == 1 && pats[0] == "*";
+    FILE * idx = fopen((dir + "/index.txt").c_str(), "a");
+    const int n = ggml_graph_n_nodes(gf);
+    int dumped = 0;
+    for (int i = 0; i < n; ++i) {
+        ggml_tensor * t = ggml_graph_node(gf, i);
+        if (t == nullptr || t->name == nullptr || t->data == nullptr) {
+            continue;
+        }
+        bool match = all;
+        for (const auto & pat : pats) {
+            if (!match && !pat.empty() && strstr(t->name, pat.c_str()) != nullptr) {
+                match = true;
+            }
+        }
+        if (!match) {
+            continue;
+        }
+        std::string safe(t->name);
+        for (char & c : safe) {
+            if (c == ':' || c == '/' || c == '\\' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|') {
+                c = '_';
+            }
+        }
+        const size_t nb = ggml_nbytes(t);
+        std::vector<uint8_t> buf(nb);
+        ggml_backend_tensor_get(t, buf.data(), 0, nb);
+        // STRATA_DUMP_APPEND=1 appends instead of overwriting, so one file collects the same node across every decode
+        // of a run.  That is what collecting XtX for a quantiser needs: one row per token per layer.
+        static const bool dump_append = std::getenv("STRATA_DUMP_APPEND") != nullptr;
+        std::string dump_path = dir;
+        dump_path += "/";
+        dump_path += safe;
+        dump_path += ".bin";
+        FILE * f = fopen(dump_path.c_str(), dump_append ? "ab" : "wb");
+        if (f != nullptr) {
+            fwrite(buf.data(), 1, nb, f);
+            fclose(f);
+        }
+        if (idx != nullptr) {
+            const char * s0 = t->src[0] != nullptr && t->src[0]->name != nullptr ? t->src[0]->name : "-";
+            const char * s1 = t->src[1] != nullptr && t->src[1]->name != nullptr ? t->src[1]->name : "-";
+            const char * s2 = t->src[2] != nullptr && t->src[2]->name != nullptr ? t->src[2]->name : "-";
+            fprintf(idx, "%s\t%d\t%d\t%d\t%d\t%d\t%s\t%s\t%s\t%s\n", t->name, (int) t->type,
+                    (int) t->ne[0], (int) t->ne[1], (int) t->ne[2], (int) t->ne[3],
+                    safe.c_str(), s0, s1, s2);
+        }
+        dumped++;
+    }
+    if (idx != nullptr) {
+        fclose(idx);
+    }
+    fprintf(stderr, "[dump] %d tensor(s) written to %s\n", dumped, dir.c_str());
+}
+
+
 bool llama_context::extract_layer_inputs(const llm_graph_result * res, size_t token_offset, size_t n_tokens) {
     bool extracted = false;
     if (cparams.embeddings_layer_inp_dev) {
@@ -3019,13 +3053,6 @@ uint32_t llama_context::graph_max_nodes() const {
         res += 32u*model.hparams.n_layer_all;
     }
 
-    // a quantized KV cache may rotate Q and K (K cache) and V and the attention output (V cache) of each layer,
-    // 3 nodes per rotation plus the rotation matrices, which the per-tensor estimate above does not cover for
-    // models with few tensors per layer (e.g. fused QKV)
-    if (cparams.kv_quantized) {
-        res += 16u*model.hparams.n_layer_all;
-    }
-
     // every sampler builds n_outputs_max_per_seq chains, see llm_graph_context::build_sampling
     for (const auto & [seq_id, sampler] : sampling.samplers) {
         res += llama_sampler_backend_n_nodes(sampler) * cparams.n_outputs_max_per_seq;
@@ -3149,16 +3176,6 @@ ggml_cgraph * llama_context::graph_reserve(
     this->n_input_tensors = llama_graph_n_input_tensors(gf);
     this->n_outputs = save_n_outputs;
 
-    // let devices preprocess the graph (e.g. remote devices prefetch supports_op results)
-    for (auto & backend : backends) {
-        ggml_backend_dev_t dev = ggml_backend_get_device(backend.get());
-        ggml_backend_reg_t reg = dev ? ggml_backend_dev_backend_reg(dev) : nullptr;
-        auto * graph_preprocess_fn = reg ? (ggml_backend_dev_graph_preprocess_t) ggml_backend_reg_get_proc_address(reg, "ggml_backend_dev_graph_preprocess") : nullptr;
-        if (graph_preprocess_fn) {
-            graph_preprocess_fn(dev, gf);
-        }
-    }
-
     // initialize scheduler with the specified graph
     if (split_only) {
         if (sizes) {
@@ -3251,6 +3268,7 @@ ggml_status llama_context::graph_compute(
 
     if (ctx_trace) { fprintf(stderr, "[ctx] scheduler compute (alloc + compute)\n"); }
     auto status = ggml_backend_sched_graph_compute_async(sched.get(), gf);
+    hy4_dump_graph_tensors(gf);
     if (ctx_trace) { fprintf(stderr, "[ctx] scheduler compute done: %d\n", (int) status); }
     if (status != GGML_STATUS_SUCCESS) {
         LLAMA_LOG_ERROR("%s: ggml_backend_sched_graph_compute_async failed with error %d\n", __func__, status);
@@ -3366,6 +3384,39 @@ bool llama_context::sched_copy_experts(ggml_backend_t backend, const ggml_tensor
     return true;
 }
 
+// STRATA_DUMP_TENSORS selects nodes for hy4_dump_graph_tensors().  A dump taken after the graph has run cannot read a
+// node whose buffer the allocator recycled, which is most of the middle of the graph, so a selected node is marked as an
+// output while it is built and keeps its buffer to the end.
+static bool hy4_dump_wanted(const char * name) {
+    static const std::vector<std::string> pats = [] {
+        std::vector<std::string> out;
+        const char * want = std::getenv("STRATA_DUMP_TENSORS");
+        if (want != nullptr && want[0] != '\0') {
+            const std::string s(want);
+            size_t at = 0;
+            while (at <= s.size()) {
+                const size_t nx = s.find('|', at);
+                out.push_back(s.substr(at, nx == std::string::npos ? std::string::npos : nx - at));
+                if (nx == std::string::npos) break;
+                at = nx + 1;
+            }
+        }
+        return out;
+    }();
+    if (pats.empty() || name == nullptr) {
+        return false;
+    }
+    if (pats.size() == 1 && pats[0] == "*") {
+        return true;
+    }
+    for (const auto & p : pats) {
+        if (!p.empty() && strstr(name, p.c_str()) != nullptr) {
+            return true;
+        }
+    }
+    return false;
+}
+
 llm_graph_cb llama_context::graph_get_cb() const {
     // A tiered expert model runs its device-resident tiers and the host-resident tiers one after the other: the host
     // split needs the router ids produced by the device split, so its first input copy waits for that split's fence.
@@ -3386,6 +3437,10 @@ llm_graph_cb llama_context::graph_get_cb() const {
             ggml_format_name(cur, "%s-%d", name, il);
         } else {
             ggml_set_name(cur, name);
+        }
+
+        if (hy4_dump_wanted(ggml_get_name(cur))) {
+            ggml_set_output(cur);
         }
 
         if (moe_overlap && il >= 0 && backend_cpu != nullptr && ggml_backend_supports_op(backend_cpu, cur) &&
@@ -4878,12 +4933,6 @@ float * llama_get_embeddings_seq(llama_context * ctx, llama_seq_id seq_id) {
     ctx->synchronize();
 
     return ctx->get_embeddings_seq(seq_id);
-}
-
-float * llama_get_embeddings_pool_span(llama_context * ctx, int32_t span) {
-    ctx->synchronize();
-
-    return ctx->get_embeddings_span(span);
 }
 
 void llama_set_embeddings_nextn(llama_context * ctx, bool value, bool masked) {

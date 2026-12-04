@@ -20,7 +20,7 @@ import { FirstRunLanguage } from './FirstRunLanguage';
 import { DownloadParts } from './DownloadParts';
 import { EngineWarning } from './EngineWarning';
 import { OTHER_NOTE, PICK_NOTE, cardRoomGb, recommendedVersions } from '../lib/native-fit';
-import { nativeCatalogModels, catalogVersionLabel, startingChoice, ORNITH_FAMILY } from '../lib/native-catalog';
+import { nativeCatalogModels, catalogVersionLabel, startingChoice } from '../lib/native-catalog';
 type Choices = NonNullable<NonNullable<SetupState['choices']>['onboarding']>;
 function radioKeys(event: KeyboardEvent<HTMLDivElement>) { if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key))
     return; event.preventDefault(); const items = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role=radio]')); const current = items.indexOf(event.target as HTMLButtonElement); const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1 : (current + (['ArrowLeft', 'ArrowUp'].includes(event.key) ? -1 : 1) + items.length) % items.length; items[next]?.focus(); items[next]?.click(); }
@@ -204,11 +204,7 @@ export function GuidedSetup() {
     const pickNote = (v: { id: string }) => recommendedRows.find(x => x.v.id === v.id && [PICK_NOTE, OTHER_NOTE].includes(x.r.note))?.r.note ?? '';
     // The primary choices as cards first, then a More versions dropdown with the rest.
     const familySizes = selectedFamily?.sizes ?? [];
-    const cards = recommendedCards.length
-        ? recommendedCards
-        : selectedFamily?.family === 'qwen3.6'
-                ? familySizes.filter(v => !v.custom && v.sourceFamily !== ORNITH_FAMILY)
-                : familySizes;
+    const cards = recommendedCards.length ? recommendedCards : familySizes;
     const others = familySizes.filter(v => !cards.includes(v));
     /* A1: what is already on this computer, asked on the "Your model" step with the same plan the Prepare step reads (a look at the files' sizes, nothing is hashed or fetched), for the
        selected version and for each card, one after the other, so a version whose files are here says so on its card instead of showing a download size. Never blocks Continue;

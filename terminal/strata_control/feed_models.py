@@ -237,7 +237,7 @@ def apply(setup, models, engine_families=None) -> Applied:
                 done_before[model.id] = model
                 continue
         try:
-            (_own_path if model.family == "qwen35moe" else _flash_next)(setup, model)
+            (_own_path if model.family == "qwen4exp" else _flash_next)(setup, model)
         except _Unsupported as exc:
             _skip(result, model, str(exc))
             continue
@@ -325,7 +325,7 @@ def _flash_next(setup, model) -> None:
 
 
 def _own_path(setup, model) -> None:
-    """A qwen35moe model: the Qwen3.6-35B-A3B install path (one GGUF, read in place by the engine). One file for each size, all in one folder."""
+    """A qwen4exp model: the Qwen4 install path (one GGUF, read in place by the engine). One file for each size, all in one folder."""
     if any(len(q.files) != 1 for q in model.quants):
         raise _Unsupported("this install path takes one file for each size")
     if len(_dirs(model)) != 1:
@@ -337,7 +337,7 @@ def _own_path(setup, model) -> None:
     base = _pin_repo(setup, model, pins)
     folder = next(iter(_dirs(model)))
     base = base + (folder + "/" if folder else "")
-    fam = {"title": model.title, "by": model.by, "arch": "qwen35moe", "about": model.about, "hf": base, "file": _ByQuant(names), "tag": model.id + "-",
+    fam = {"title": model.title, "by": model.by, "arch": "qwen4exp", "about": model.about, "hf": base, "file": _ByQuant(names), "tag": model.id + "-",
            "mmproj_hf": base, "mmproj": model.mmproj.name if model.mmproj else "", "name": model.id, "license": _licence(model),
            "models": {q.name: {"about": q.about or f"{q.name} quantization", "ram_gb": q.ram_gb} for q in model.quants},
            "sha256": dict(pins), "kv_bytes_per_token": model.kv_bytes_per_token, "mtp": model.mtp_drafts,

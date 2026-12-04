@@ -38,7 +38,7 @@ The two upstream *policies* are now also in place:
   Upstream's reserve is a flat 700 MiB, but the KV cache here is allocated after this decision and grows with
   `--max-context`. The reserve is therefore the estimated KV bytes (full-attention upper bound) plus 512 MiB for the
   graph and 1 GiB of safety, with 700 MiB as the floor. That is a defensive estimate, not a measured failure: the 32k
-  context that failed before was the qwen35moe flash-attention path, fixed separately in KNOWN-ISSUES. An explicit MiB value sets the ceiling instead; it no longer moves the
+  context that failed before was the retired qwen35moe flash-attention path (removed with that architecture). An explicit MiB value sets the ceiling instead; it no longer moves the
   experts to host memory by itself, and a cache with no host-resident experts is dropped with a log line.
 * automatic host placement - when the resident set (or the experts alone) exceed the RAM available at load with 1 GiB to
   spare, the engine enables the host-resident mode itself and logs the decision, rather than making the user discover it.

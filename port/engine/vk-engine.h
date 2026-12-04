@@ -33,17 +33,14 @@ struct Options;
 // The RAM budget the placement was sized against.  A declared one is static; a derived one is re-read as tokens
 // go by, because the machine it was derived from does not hold still.
 void engine_set_ram_budget(size_t declared_mib, size_t reserve_mib);
-// Working set of this process right now, in bytes; 0 when the platform cannot report it.
-size_t engine_process_ram_bytes();
 // What a decode step cost with the placement this process chose, so the next load can compare placements instead
 // of assuming which engine is cheaper for the rows that stream.
 void engine_note_decode_ms(long long ms, int n_tokens);
 void engine_decode_stats(long long * total_ms, long long * steps, long long * tokens);
 // Which engine runs the streaming rows: decided from the throughput this machine measured for this pack, not from a
-// constant.  The recorded numbers are tokens per second; the higher rate wins.  mode 0 = device reading host memory,
-// 1 = CPU.
-void engine_latency_choose(const std::string & key, int & mode, double * gpu_tps, double * cpu_tps);
-void engine_latency_record(const std::string & key, int mode, double tokens_per_sec);
+// constant.  mode 0 = device reading host memory, 1 = CPU.
+void engine_latency_choose(const std::string & key, int & mode, double * gpu_ms, double * cpu_ms);
+void engine_latency_record(const std::string & key, int mode, double ms_per_step);
 void engine_set_stream_mode(int mode, const std::string & key);
 void engine_record_latency_now();
 void engine_ram_budget_summary();
@@ -172,11 +169,6 @@ public:
     // One generation.  `ids` is the whole prompt as the server builds it every turn; only the suffix past the tokens
     // already in the KV cache is decoded.  `on_token` returns false to stop early.  `images` is empty for a text
     // request, which is then byte for byte the run it always was.
-    bool   ram_budget_declared_ = false;   // an explicit --ram-budget is a strict whole-process cap
-    size_t ram_budget_cap_      = 0;       // that cap in bytes; 0 when no explicit budget was given
-    size_t placement_avail_     = 0;       // bytes left for weights after the runtime reservations
-    bool   ram_budget_soft_     = false;   // STRATA_VK_RAM_BUDGET_SOFT: log an overrun instead of failing the load
-    bool   partial_experts_ = false; // a non-tiered pack placed only a prefix of the layer stacks on the device
     bool   host_experts_ = false;   // the load placed at least one expert stack in host memory (all of them, or the
                                     // warm/cold tiers of a hot/warm/cold pack; see vk-engine-load.cpp)
     bool   moe_cache_auto_ = false; // the cache size follows the free device memory (upstream's automatic rule)
@@ -274,7 +266,7 @@ public:
             int limit = total - done;
             if (next_span < spans.size() && spans[next_span].pos > at) limit = spans[next_span].pos - at;
             const int n = std::min(opt_.n_batch, limit);
-            if (!decode(ids.data() + st.reused + done, n, at, done + n == total, false)) {
+            if (!decode(ids.data() + st.reused + done, n, at, done + n == total)) {
                 st.finish = "error";
                 if (smpl != nullptr) llama_sampler_free(smpl);
                 return st;
@@ -500,7 +492,6 @@ private:
     // Devices, model and context.  Split out of load() because a placement the NPU cannot serve is retried without it.
     std::vector<ggml_backend_dev_t> plan_devices(const Options & opt, const NpuPlan & npu);
     llama_model * load_model(const Options & opt, const NpuPlan & npu);
-    bool budget_check(const char * stage);
 
     // --quant-plan / STRATA_VK_QUANT_PLAN: parse, resolve against the header, build the promoted-tensor companion and
     // publish the codebook/layout/expert variables before load_model().  False means the plan is invalid; a requested
@@ -514,7 +505,15 @@ private:
     // Whether the cache holds this picture's rows: same position, same row count and same key.
     bool image_cached(const ImageSpan & im) const;
     void record_image(const ImageSpan & im);
-    bool decode(const llama_token * toks, int n, int pos0, bool want_logits, bool count_latency = true);
+    bool decode(const llama_token * toks, int n, int pos0, bool want_logits);
+    // Feeds the tokens one at a time and returns the summed log-probability of each token given its predecessors,
+    // i.e. exactly what a perplexity needs.  One token per decode keeps the batch at one, which is the only shape
+    // the tiered graph has been exercised at.
+public:
+    // When per_token is not null it receives one log-probability per scored position, in order, which is what a
+    // KL between two runs of the same text needs.
+    bool score_tokens(const std::vector<llama_token> & toks, double * logprob_sum, int * n_scored,
+                      std::vector<float> * per_token = nullptr);
     // A picture's rows (ImageSpan).  `pos0` is the picture's first position, `row0` the first row of it in this call
     // and `nx` its grid width (0 for a record written without one); an M-RoPE row takes [t,y,x,z] from those.
     bool decode_embd(const float * embd, int n, int pos0, int row0, int nx, bool want_logits);

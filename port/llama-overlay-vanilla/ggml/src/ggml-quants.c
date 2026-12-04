@@ -13,6 +13,11 @@
 #include <stdlib.h> // for qsort
 #include <stdio.h>  // for GGML_ASSERT
 
+#if defined(__ARM_NEON) || defined(_M_ARM64)
+#include <arm_neon.h>
+#define HY4C_HAVE_NEON_F32 1
+#endif
+
 #ifdef GGML_USE_OPENMP
 #include <omp.h>
 #endif
@@ -6168,29 +6173,15 @@ static float g_hy4c_csq8[8];
 static float g_hy4c_csq4[4];
 static float g_hy4c_vq4_128[128*4];
 static float g_hy4c_vq4_64[64*4];
+static int8_t g_hy4c_csq8_i8[8];
+static int8_t g_hy4c_csq4_i8[4];
+static int8_t g_hy4c_vq4_128_i8[128*4];
+static int8_t g_hy4c_vq4_64_i8[64*4];
+static bool   g_hy4c_i8_exact = false;
 
-// Integer (Q8_1) prototype tables.  The scalar dots read the f32 table as the affine line level(k) = a + s*k with
-// a = cb[0], s = cb[1] - a, which is the identity the HY4C_DP4A shader uses.  The vector dots need one level per
-// code, so they keep an int8 copy and one float scale, level[i] ~= scale * table[i].
-static int8_t g_hy4c_i8_csq8[8];
-static int8_t g_hy4c_i8_csq4[4];
-static int8_t g_hy4c_i8_vq4_128[128*4];
-static int8_t g_hy4c_i8_vq4_64[64*4];
-static float  g_hy4c_i8_scale[4];
-static int    g_hy4c_i8_mask;   // bit i: an explicit int8 table for type i is installed
-
-static void hy4c_i8_normalize(const float * src, int8_t * dst, int n, float * out_scale) {
-    float amax = 0.0f;
-    for (int i = 0; i < n; ++i) {
-        amax = fmaxf(amax, fabsf(src[i]));
-    }
-    const float scale = amax > 0.0f ? amax / 127.0f : 0.0f;
-    const float inv   = scale > 0.0f ? 1.0f / scale : 0.0f;
-    for (int i = 0; i < n; ++i) {
-        const int v = (int) roundf(src[i] * inv);
-        dst[i] = (int8_t) MIN(127, MAX(-127, v));
-    }
-    *out_scale = scale;
+static int8_t hy4c_i8_level(float v) {
+    const float r = roundf(v);
+    return (int8_t) (r > 127.0f ? 127.0f : r < -127.0f ? -127.0f : r);
 }
 
 void ggml_hy4c_set_codebooks(const float * csq8, const float * csq4, const float * vq4_128, const float * vq4_64) {
@@ -6198,32 +6189,37 @@ void ggml_hy4c_set_codebooks(const float * csq8, const float * csq4, const float
     memcpy(g_hy4c_csq4,    csq4,    sizeof(g_hy4c_csq4));
     memcpy(g_hy4c_vq4_128, vq4_128, sizeof(g_hy4c_vq4_128));
     memcpy(g_hy4c_vq4_64,  vq4_64,  sizeof(g_hy4c_vq4_64));
-    // Follow the f32 tables unless a caller installed an int8 table explicitly.
-    if ((g_hy4c_i8_mask & 4) == 0) {
-        hy4c_i8_normalize(g_hy4c_vq4_128, g_hy4c_i8_vq4_128, 128*4, &g_hy4c_i8_scale[2]);
-    }
-    if ((g_hy4c_i8_mask & 8) == 0) {
-        hy4c_i8_normalize(g_hy4c_vq4_64, g_hy4c_i8_vq4_64, 64*4, &g_hy4c_i8_scale[3]);
+    for (size_t i = 0; i < sizeof(g_hy4c_csq8_i8);    ++i) g_hy4c_csq8_i8[i]    = hy4c_i8_level(csq8[i]);
+    for (size_t i = 0; i < sizeof(g_hy4c_csq4_i8);    ++i) g_hy4c_csq4_i8[i]    = hy4c_i8_level(csq4[i]);
+    for (size_t i = 0; i < sizeof(g_hy4c_vq4_128_i8); ++i) g_hy4c_vq4_128_i8[i] = hy4c_i8_level(vq4_128[i]);
+    for (size_t i = 0; i < sizeof(g_hy4c_vq4_64_i8);  ++i) g_hy4c_vq4_64_i8[i]  = hy4c_i8_level(vq4_64[i]);
+
+    // The cooperative matrix reads the levels directly and folds only the block scale.  That is valid only when the
+    // pack's table is already integral; a f32 codebook or a fitted non-integral table keeps the f32 codebook paths.
+    g_hy4c_i8_exact = true;
+    const float * all[4] = { csq8, csq4, vq4_128, vq4_64 };
+    const size_t  len[4] = { 8, 4, 128*4, 64*4 };
+    for (int k = 0; k < 4; ++k) {
+        for (size_t i = 0; i < len[k]; ++i) {
+            const float v = all[k][i];
+            if (v != roundf(v) || v < -127.0f || v > 127.0f) {
+                g_hy4c_i8_exact = false;
+            }
+        }
     }
 }
 
-// Explicit integer codebooks, for a pack whose levels are already int8 or for a test.  mask bit i installs table i
-// (0 csq8, 1 csq4, 2 vq4_128, 3 vq4_64) with level = scales[i] * table; a scalar table replaces the affine line.
-// Call it after ggml_hy4c_set_codebooks(); mask 0 reverts every type to the f32 table.
-void ggml_hy4c_set_int_codebooks(const int8_t * csq8, const int8_t * csq4, const int8_t * vq4_128,
-                                 const int8_t * vq4_64, const float * scales, int mask) {
-    if (mask & 1) { memcpy(g_hy4c_i8_csq8,    csq8,    sizeof(g_hy4c_i8_csq8));    g_hy4c_i8_scale[0] = scales[0]; }
-    if (mask & 2) { memcpy(g_hy4c_i8_csq4,    csq4,    sizeof(g_hy4c_i8_csq4));    g_hy4c_i8_scale[1] = scales[1]; }
-    if (mask & 4) { memcpy(g_hy4c_i8_vq4_128, vq4_128, sizeof(g_hy4c_i8_vq4_128)); g_hy4c_i8_scale[2] = scales[2]; }
-    if (mask & 8) { memcpy(g_hy4c_i8_vq4_64,  vq4_64,  sizeof(g_hy4c_i8_vq4_64));  g_hy4c_i8_scale[3] = scales[3]; }
-    g_hy4c_i8_mask = mask;
-    // Clearing a vector bit falls back to the normalized copy of the current f32 table; the scalar bits are
-    // selected directly by the mask and need no table.
-    if ((mask & 4) == 0) {
-        hy4c_i8_normalize(g_hy4c_vq4_128, g_hy4c_i8_vq4_128, 128*4, &g_hy4c_i8_scale[2]);
-    }
-    if ((mask & 8) == 0) {
-        hy4c_i8_normalize(g_hy4c_vq4_64, g_hy4c_i8_vq4_64, 64*4, &g_hy4c_i8_scale[3]);
+bool ggml_hy4c_codebook_i8_exact(void) {
+    return g_hy4c_i8_exact;
+}
+
+const int8_t * ggml_hy4c_codebook_i8(int which) {
+    switch (which) {
+        case 0: return g_hy4c_csq8_i8;
+        case 1: return g_hy4c_csq4_i8;
+        case 2: return g_hy4c_vq4_128_i8;
+        case 3: return g_hy4c_vq4_64_i8;
+        default: return NULL;
     }
 }
 
@@ -6424,6 +6420,26 @@ void dequantize_row_vq4_64(const block_vq4_64 * GGML_RESTRICT x, float * GGML_RE
     }
 }
 
+
+// Four-wide f32 dot for the CPU host-expert path.  The codebook lookup stays
+// scalar (it is a byte-indexed gather), but the multiply-accumulate is one
+// 128-bit FMA chain, which is what the Oryon cores retire best from this loop.
+#if defined(HY4C_HAVE_NEON_F32)
+static inline float hy4c_dot32_f32(const float * a, const float * b) {
+    float32x4_t acc = vdupq_n_f32(0.0f);
+    for (int j = 0; j < 8; ++j) {
+        acc = vfmaq_f32(acc, vld1q_f32(a + 4*j), vld1q_f32(b + 4*j));
+    }
+    return vaddvq_f32(acc);
+}
+#else
+static inline float hy4c_dot32_f32(const float * a, const float * b) {
+    float s = 0.0f;
+    for (int j = 0; j < 32; ++j) s += a[j] * b[j];
+    return s;
+}
+#endif
+
 // ---------------------------------------------------------------------------
 // The same four products without the row temporary: unpack the codes, read the codebook the loader set, and accumulate one
 // block at a time.  The other side is the residual stream in f32, so no activation quantisation is involved.
@@ -6437,19 +6453,18 @@ void ggml_vec_dot_csq8(int n, float * GGML_RESTRICT s, size_t bs, const void * G
     size_t b0 = 0;
     const float * sc = hy4c_b_row_scale_offset(x, &b0);
     uint8_t idx[QK_HY4C];
-    for (int r = 0; r < nrc; ++r) {
-        const float * GGML_RESTRICT y = (const float *) ((const char *) vy + (size_t) r * by);
-        float sum = 0.0f;
-        for (int64_t i = 0; i < nb; ++i) {
-            hy4c_unpack(x[i].qs, QK_HY4C, 3, idx);
-            const float * yb = y + i*QK_HY4C;
-            float d = 0.0f;
-            for (int j = 0; j < QK_HY4C; ++j) {
-                d += g_hy4c_csq8[idx[j]] * yb[j];
-            }
-            sum += sc[b0 + (size_t) i] * d;
+    float w[QK_HY4C];
+    for (int r = 0; r < nrc; ++r) s[r] = 0.0f;
+    for (int64_t i = 0; i < nb; ++i) {
+        hy4c_unpack(x[i].qs, QK_HY4C, 3, idx);
+        for (int j = 0; j < QK_HY4C; ++j) w[j] = g_hy4c_csq8[idx[j]];
+        const float ws = sc[b0 + (size_t) i];
+        for (int r = 0; r < nrc; ++r) {
+            const float * GGML_RESTRICT y = (const float *) ((const char *) vy + (size_t) r * by);
+            float sum = 0.0f;
+            for (int g = 0; g < QK_HY4C / 32; ++g) sum += hy4c_dot32_f32(w + 32*g, y + i*QK_HY4C + 32*g);
+            s[r] += ws * sum;
         }
-        s[r] = sum;
     }
 }
 
@@ -6462,19 +6477,18 @@ void ggml_vec_dot_csq4(int n, float * GGML_RESTRICT s, size_t bs, const void * G
     size_t b0 = 0;
     const float * sc = hy4c_b_row_scale_offset(x, &b0);
     uint8_t idx[QK_HY4C];
-    for (int r = 0; r < nrc; ++r) {
-        const float * GGML_RESTRICT y = (const float *) ((const char *) vy + (size_t) r * by);
-        float sum = 0.0f;
-        for (int64_t i = 0; i < nb; ++i) {
-            hy4c_unpack(x[i].qs, QK_HY4C, 2, idx);
-            const float * yb = y + i*QK_HY4C;
-            float d = 0.0f;
-            for (int j = 0; j < QK_HY4C; ++j) {
-                d += g_hy4c_csq4[idx[j]] * yb[j];
-            }
-            sum += sc[b0 + (size_t) i] * d;
+    float w[QK_HY4C];
+    for (int r = 0; r < nrc; ++r) s[r] = 0.0f;
+    for (int64_t i = 0; i < nb; ++i) {
+        hy4c_unpack(x[i].qs, QK_HY4C, 2, idx);
+        for (int j = 0; j < QK_HY4C; ++j) w[j] = g_hy4c_csq4[idx[j]];
+        const float ws = sc[b0 + (size_t) i];
+        for (int r = 0; r < nrc; ++r) {
+            const float * GGML_RESTRICT y = (const float *) ((const char *) vy + (size_t) r * by);
+            float sum = 0.0f;
+            for (int g = 0; g < QK_HY4C / 32; ++g) sum += hy4c_dot32_f32(w + 32*g, y + i*QK_HY4C + 32*g);
+            s[r] += ws * sum;
         }
-        s[r] = sum;
     }
 }
 
@@ -6487,20 +6501,21 @@ void ggml_vec_dot_vq4_128(int n, float * GGML_RESTRICT s, size_t bs, const void 
     size_t b0 = 0;
     const float * sc = hy4c_b_row_scale_offset(x, &b0);
     uint8_t idx[QK_HY4C/4];
-    for (int r = 0; r < nrc; ++r) {
-        const float * GGML_RESTRICT y = (const float *) ((const char *) vy + (size_t) r * by);
-        float sum = 0.0f;
-        for (int64_t i = 0; i < nb; ++i) {
-            hy4c_unpack(x[i].qs, QK_HY4C/4, 7, idx);
-            const float * yb = y + i*QK_HY4C;
-            float d = 0.0f;
-            for (int g = 0; g < QK_HY4C/4; ++g) {
-                const float * c = g_hy4c_vq4_128 + 4*idx[g];
-                d += c[0]*yb[4*g] + c[1]*yb[4*g+1] + c[2]*yb[4*g+2] + c[3]*yb[4*g+3];
-            }
-            sum += sc[b0 + (size_t) i] * d;
+    float w[QK_HY4C];
+    for (int r = 0; r < nrc; ++r) s[r] = 0.0f;
+    for (int64_t i = 0; i < nb; ++i) {
+        hy4c_unpack(x[i].qs, QK_HY4C/4, 7, idx);
+        for (int g = 0; g < QK_HY4C/4; ++g) {
+            const float * c = g_hy4c_vq4_128 + 4*idx[g];
+            w[4*g+0] = c[0]; w[4*g+1] = c[1]; w[4*g+2] = c[2]; w[4*g+3] = c[3];
         }
-        s[r] = sum;
+        const float ws = sc[b0 + (size_t) i];
+        for (int r = 0; r < nrc; ++r) {
+            const float * GGML_RESTRICT y = (const float *) ((const char *) vy + (size_t) r * by);
+            float sum = 0.0f;
+            for (int g = 0; g < QK_HY4C / 32; ++g) sum += hy4c_dot32_f32(w + 32*g, y + i*QK_HY4C + 32*g);
+            s[r] += ws * sum;
+        }
     }
 }
 
@@ -6513,132 +6528,89 @@ void ggml_vec_dot_vq4_64(int n, float * GGML_RESTRICT s, size_t bs, const void *
     size_t b0 = 0;
     const float * sc = hy4c_b_row_scale_offset(x, &b0);
     uint8_t idx[QK_HY4C/4];
-    for (int r = 0; r < nrc; ++r) {
-        const float * GGML_RESTRICT y = (const float *) ((const char *) vy + (size_t) r * by);
-        float sum = 0.0f;
-        for (int64_t i = 0; i < nb; ++i) {
-            hy4c_unpack(x[i].qs, QK_HY4C/4, 6, idx);
-            const float * yb = y + i*QK_HY4C;
-            float d = 0.0f;
-            for (int g = 0; g < QK_HY4C/4; ++g) {
-                const float * c = g_hy4c_vq4_64 + 4*idx[g];
-                d += c[0]*yb[4*g] + c[1]*yb[4*g+1] + c[2]*yb[4*g+2] + c[3]*yb[4*g+3];
-            }
-            sum += sc[b0 + (size_t) i] * d;
+    float w[QK_HY4C];
+    for (int r = 0; r < nrc; ++r) s[r] = 0.0f;
+    for (int64_t i = 0; i < nb; ++i) {
+        hy4c_unpack(x[i].qs, QK_HY4C/4, 6, idx);
+        for (int g = 0; g < QK_HY4C/4; ++g) {
+            const float * c = g_hy4c_vq4_64 + 4*idx[g];
+            w[4*g+0] = c[0]; w[4*g+1] = c[1]; w[4*g+2] = c[2]; w[4*g+3] = c[3];
         }
-        s[r] = sum;
+        const float ws = sc[b0 + (size_t) i];
+        for (int r = 0; r < nrc; ++r) {
+            const float * GGML_RESTRICT y = (const float *) ((const char *) vy + (size_t) r * by);
+            float sum = 0.0f;
+            for (int g = 0; g < QK_HY4C / 32; ++g) sum += hy4c_dot32_f32(w + 32*g, y + i*QK_HY4C + 32*g);
+            s[r] += ws * sum;
+        }
     }
 }
 
-// ---------------------------------------------------------------------------
-// Integer (Q8_1) prototype dots: the inner product is int8 weights x int8 activations, i.e. the CPU analogue of the
-// HY4C_DP4A Vulkan probe.  A 32-value group's dot is int32; the block scale, d_q8 and the codebook scale are applied
-// in float afterwards.  For the scalar types the code is the affine identity of that probe, so the result matches a
-// f32 dot only while the model codebook is the line level(k) = cb[0] + (cb[1] - cb[0])*k.
 
-static void hy4c_vec_dot_csq_q8_1(int n, float * GGML_RESTRICT s, const void * GGML_RESTRICT vx,
-                                  const void * GGML_RESTRICT vy, size_t by, int nrc, int bits, size_t blk_bytes) {
-    assert(n % QK_HY4C == 0);
+// Q8_0-activation dots for the four code layouts.  The pack's int8 table is already exact and the block scale carries
+// its quantum, so the int8 dot plus the per-32 activation scale is the same arithmetic as the cooperative-matrix
+// kernel.  The CPU backend stages Q8_0 when this kernel is selected by type_traits_cpu.
+static inline int32_t hy4c_dot32_i8(const int8_t * GGML_RESTRICT a, const int8_t * GGML_RESTRICT b) {
+    int32_t s = 0;
+    for (int i = 0; i < 32; ++i) s += (int32_t) a[i] * (int32_t) b[i];
+    return s;
+}
+
+static void hy4c_vec_dot_q8_0(int kind, int n, float * GGML_RESTRICT s, size_t bs,
+        const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc) {
+    (void) bs; (void) bx;
     const int64_t nb = n / QK_HY4C;
-    const int     ng = QK_HY4C / QK8_1;
     size_t b0 = 0;
     const float * sc = hy4c_b_row_scale_offset(vx, &b0);
-    const float * cb = bits == 3 ? g_hy4c_csq8 : g_hy4c_csq4;
-    const float   a  = cb[0];
-    const float   ss = cb[1] - a;
-    const int     i8  = (g_hy4c_i8_mask & (bits == 3 ? 1 : 2)) != 0;
-    const int8_t * lv  = bits == 3 ? g_hy4c_i8_csq8 : g_hy4c_i8_csq4;
-    const float    lsc = g_hy4c_i8_scale[bits == 3 ? 0 : 1];
+    const uint8_t * base = (const uint8_t *) vx;
+    const int type_size = ggml_type_size(kind == 0 ? GGML_TYPE_CSQ8 : kind == 1 ? GGML_TYPE_CSQ4 :
+                                         kind == 2 ? GGML_TYPE_VQ4_128 : GGML_TYPE_VQ4_64);
+    int8_t w[QK_HY4C];
     uint8_t idx[QK_HY4C];
-
-    for (int r = 0; r < nrc; ++r) {
-        const block_q8_1 * GGML_RESTRICT y = (const block_q8_1 *) ((const char *) vy + (size_t) r * by);
-        float sum = 0.0f;
-        for (int64_t i = 0; i < nb; ++i) {
-            hy4c_unpack((const uint8_t *) vx + (size_t) i * blk_bytes, QK_HY4C, bits, idx);
-            const block_q8_1 * yb = y + i * ng;
-            float d = 0.0f;
-            for (int g = 0; g < ng; ++g) {
-                const block_q8_1 * yg = yb + g;
-                int idot = 0;
-                for (int j = 0; j < QK8_1; ++j) {
-                    const int c = idx[g*QK8_1 + j];
-                    idot += (i8 ? lv[c] : c) * yg->qs[j];
-                }
-                if (i8) {
-                    d += lsc * GGML_FP16_TO_FP32(yg->d) * (float) idot;
-                } else {
-                    // the shader's per-group form: a * s_q8 + s * d_q8 * sum(code*q)
-                    d += a * GGML_FP16_TO_FP32(yg->s) + ss * GGML_FP16_TO_FP32(yg->d) * (float) idot;
-                }
-            }
-            sum += sc[b0 + (size_t) i] * d;
+    for (int r = 0; r < nrc; ++r) s[r] = 0.0f;
+    for (int64_t ib = 0; ib < nb; ++ib) {
+        const uint8_t * codes = base + (size_t) ib * type_size;
+        switch (kind) {
+            case 0:
+                hy4c_unpack(((const block_csq8 *) codes)->qs, QK_HY4C, 3, idx);
+                for (int j = 0; j < QK_HY4C; ++j) w[j] = g_hy4c_csq8_i8[idx[j]];
+                break;
+            case 1:
+                hy4c_unpack(((const block_csq4 *) codes)->qs, QK_HY4C, 2, idx);
+                for (int j = 0; j < QK_HY4C; ++j) w[j] = g_hy4c_csq4_i8[idx[j]];
+                break;
+            case 2:
+                hy4c_unpack(((const block_vq4_128 *) codes)->qs, QK_HY4C/4, 7, idx);
+                for (int g = 0; g < QK_HY4C/4; ++g) memcpy(w + 4*g, g_hy4c_vq4_128_i8 + 4*idx[g], 4);
+                break;
+            default:
+                hy4c_unpack(((const block_vq4_64 *) codes)->qs, QK_HY4C/4, 6, idx);
+                for (int g = 0; g < QK_HY4C/4; ++g) memcpy(w + 4*g, g_hy4c_vq4_64_i8 + 4*idx[g], 4);
+                break;
         }
-        s[r] = sum;
+        const float ws = sc[b0 + (size_t) ib];
+        for (int r = 0; r < nrc; ++r) {
+            const block_q8_0 * y = (const block_q8_0 *) ((const char *) vy + (size_t) r * by) + ib * (QK_HY4C / 32);
+            float sum = 0.0f;
+            for (int g = 0; g < QK_HY4C / 32; ++g) {
+                sum += GGML_FP16_TO_FP32(y[g].d) * (float) hy4c_dot32_i8(w + 32*g, y[g].qs);
+            }
+            s[r] += ws * sum;
+        }
     }
 }
 
-// Four weights per VQ code: level[code][j] = cb_scale * cb[4*code + j], so one 32-value group is 8 codes and the
-// int32 dot pairs each level with its activation.
-static void hy4c_vec_dot_vq4_q8_1(int n, float * GGML_RESTRICT s, const void * GGML_RESTRICT vx,
-                                  const void * GGML_RESTRICT vy, size_t by, int nrc, int bits, size_t blk_bytes,
-                                  const int8_t * cb, float cb_scale) {
-    assert(n % QK_HY4C == 0);
-    const int64_t nb = n / QK_HY4C;
-    const int ncodes = QK_HY4C / 4;
-    const int npg    = QK8_1 / 4;              // codes per 32-value group
-    const int ng     = ncodes / npg;           // groups per block
-    size_t b0 = 0;
-    const float * sc = hy4c_b_row_scale_offset(vx, &b0);
-    uint8_t idx[QK_HY4C/4];
-
-    for (int r = 0; r < nrc; ++r) {
-        const block_q8_1 * GGML_RESTRICT y = (const block_q8_1 *) ((const char *) vy + (size_t) r * by);
-        float sum = 0.0f;
-        for (int64_t i = 0; i < nb; ++i) {
-            hy4c_unpack((const uint8_t *) vx + (size_t) i * blk_bytes, ncodes, bits, idx);
-            const block_q8_1 * yb = y + i * ng;
-            float d = 0.0f;
-            for (int g = 0; g < ng; ++g) {
-                const block_q8_1 * yg = yb + g;
-                const int8_t * q = yg->qs;
-                int idot = 0;
-                for (int c = 0; c < npg; ++c) {
-                    const int8_t * l = cb + 4 * idx[g*npg + c];
-                    idot += l[0]*q[4*c+0] + l[1]*q[4*c+1] + l[2]*q[4*c+2] + l[3]*q[4*c+3];
-                }
-                d += cb_scale * GGML_FP16_TO_FP32(yg->d) * (float) idot;
-            }
-            sum += sc[b0 + (size_t) i] * d;
-        }
-        s[r] = sum;
-    }
+void ggml_vec_dot_csq8_q8_0(int n, float * s, size_t bs, const void * vx, size_t bx, const void * vy, size_t by, int nrc) {
+    hy4c_vec_dot_q8_0(0, n, s, bs, vx, bx, vy, by, nrc);
 }
-
-void ggml_vec_dot_csq8_q8_1(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx,
-                            const void * GGML_RESTRICT vy, size_t by, int nrc) {
-    (void) bs; (void) bx;
-    hy4c_vec_dot_csq_q8_1(n, s, vx, vy, by, nrc, 3, sizeof(block_csq8));
+void ggml_vec_dot_csq4_q8_0(int n, float * s, size_t bs, const void * vx, size_t bx, const void * vy, size_t by, int nrc) {
+    hy4c_vec_dot_q8_0(1, n, s, bs, vx, bx, vy, by, nrc);
 }
-
-void ggml_vec_dot_csq4_q8_1(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx,
-                            const void * GGML_RESTRICT vy, size_t by, int nrc) {
-    (void) bs; (void) bx;
-    hy4c_vec_dot_csq_q8_1(n, s, vx, vy, by, nrc, 2, sizeof(block_csq4));
+void ggml_vec_dot_vq4_128_q8_0(int n, float * s, size_t bs, const void * vx, size_t bx, const void * vy, size_t by, int nrc) {
+    hy4c_vec_dot_q8_0(2, n, s, bs, vx, bx, vy, by, nrc);
 }
-
-void ggml_vec_dot_vq4_128_q8_1(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx,
-                               const void * GGML_RESTRICT vy, size_t by, int nrc) {
-    (void) bs; (void) bx;
-    hy4c_vec_dot_vq4_q8_1(n, s, vx, vy, by, nrc, 7, sizeof(block_vq4_128),
-                          g_hy4c_i8_vq4_128, g_hy4c_i8_scale[2]);
-}
-
-void ggml_vec_dot_vq4_64_q8_1(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx,
-                              const void * GGML_RESTRICT vy, size_t by, int nrc) {
-    (void) bs; (void) bx;
-    hy4c_vec_dot_vq4_q8_1(n, s, vx, vy, by, nrc, 6, sizeof(block_vq4_64),
-                          g_hy4c_i8_vq4_64, g_hy4c_i8_scale[3]);
+void ggml_vec_dot_vq4_64_q8_0(int n, float * s, size_t bs, const void * vx, size_t bx, const void * vy, size_t by, int nrc) {
+    hy4c_vec_dot_q8_0(3, n, s, bs, vx, bx, vy, by, nrc);
 }
 
 // ---------------------------------------------------------------------------
@@ -6664,9 +6636,16 @@ static int    g_hy4c_engram_cbmask  = 0;
 extern "C"
 #endif
 void ggml_hy4c_set_engram_codebooks(const int8_t * q2, const int8_t * q4, const int8_t * q6, int mask) {
-    if (mask & 1) { memcpy(g_hy4c_engram_cb2, q2, 4);  }
-    if (mask & 2) { memcpy(g_hy4c_engram_cb4, q4, 16); }
-    if (mask & 4) { memcpy(g_hy4c_engram_cb6, q6, 64); }
+    // STRATA_HY4C_ENGRAM_REV: read each level table from the other end.  It measures whether the encoder numbered the
+    // levels in the same direction this decoder does.
+    static int rev = -1;
+    if (rev < 0) {
+        const char * e = getenv("STRATA_HY4C_ENGRAM_REV");
+        rev = (e != NULL && e[0] != '0') ? 1 : 0;
+    }
+    if (mask & 1) { for (int i = 0; i < 4;  ++i) g_hy4c_engram_cb2[i] = rev ? q2[3  - i] : q2[i]; }
+    if (mask & 2) { for (int i = 0; i < 16; ++i) g_hy4c_engram_cb4[i] = rev ? q4[15 - i] : q4[i]; }
+    if (mask & 4) { for (int i = 0; i < 64; ++i) g_hy4c_engram_cb6[i] = rev ? q6[63 - i] : q6[i]; }
     g_hy4c_engram_cbmask = mask;
 }
 

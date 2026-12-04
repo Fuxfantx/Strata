@@ -13,11 +13,10 @@ void ggml_vec_dot_csq8   (int n, float * s, size_t bs, const void * vx, size_t b
 void ggml_vec_dot_csq4   (int n, float * s, size_t bs, const void * vx, size_t bx, const void * vy, size_t by, int nrc);
 void ggml_vec_dot_vq4_128(int n, float * s, size_t bs, const void * vx, size_t bx, const void * vy, size_t by, int nrc);
 void ggml_vec_dot_vq4_64 (int n, float * s, size_t bs, const void * vx, size_t bx, const void * vy, size_t by, int nrc);
-// integer (Q8_1) prototype dots; selected only behind STRATA_HY4C_INT8_DOT
-void ggml_vec_dot_csq8_q8_1   (int n, float * s, size_t bs, const void * vx, size_t bx, const void * vy, size_t by, int nrc);
-void ggml_vec_dot_csq4_q8_1   (int n, float * s, size_t bs, const void * vx, size_t bx, const void * vy, size_t by, int nrc);
-void ggml_vec_dot_vq4_128_q8_1(int n, float * s, size_t bs, const void * vx, size_t bx, const void * vy, size_t by, int nrc);
-void ggml_vec_dot_vq4_64_q8_1 (int n, float * s, size_t bs, const void * vx, size_t bx, const void * vy, size_t by, int nrc);
+void ggml_vec_dot_csq8_q8_0   (int n, float * s, size_t bs, const void * vx, size_t bx, const void * vy, size_t by, int nrc);
+void ggml_vec_dot_csq4_q8_0   (int n, float * s, size_t bs, const void * vx, size_t bx, const void * vy, size_t by, int nrc);
+void ggml_vec_dot_vq4_128_q8_0(int n, float * s, size_t bs, const void * vx, size_t bx, const void * vy, size_t by, int nrc);
+void ggml_vec_dot_vq4_64_q8_0 (int n, float * s, size_t bs, const void * vx, size_t bx, const void * vy, size_t by, int nrc);
 #include "ggml-threading.h"
 #include "unary-ops.h"
 #include "binary-ops.h"
@@ -226,7 +225,7 @@ typedef pthread_t ggml_thread_t;
 #include <TargetConditionals.h>
 #endif
 
-static struct ggml_type_traits_cpu type_traits_cpu[GGML_TYPE_COUNT] = {
+static const struct ggml_type_traits_cpu type_traits_cpu[GGML_TYPE_COUNT] = {
     [GGML_TYPE_F32] = {
         .from_float               = (ggml_from_float_t) ggml_cpu_fp32_to_fp32,
         .vec_dot                  = (ggml_vec_dot_t) ggml_vec_dot_f32,
@@ -278,26 +277,26 @@ static struct ggml_type_traits_cpu type_traits_cpu[GGML_TYPE_COUNT] = {
 
     [GGML_TYPE_CSQ8] = {
         .from_float               = NULL,
-        .vec_dot                  = ggml_vec_dot_csq8,
-        .vec_dot_type             = GGML_TYPE_F32,
+        .vec_dot                  = ggml_vec_dot_csq8_q8_0,
+        .vec_dot_type             = GGML_TYPE_Q8_0,
         .nrows                    = 1,
     },
     [GGML_TYPE_CSQ4] = {
         .from_float               = NULL,
-        .vec_dot                  = ggml_vec_dot_csq4,
-        .vec_dot_type             = GGML_TYPE_F32,
+        .vec_dot                  = ggml_vec_dot_csq4_q8_0,
+        .vec_dot_type             = GGML_TYPE_Q8_0,
         .nrows                    = 1,
     },
     [GGML_TYPE_VQ4_128] = {
         .from_float               = NULL,
-        .vec_dot                  = ggml_vec_dot_vq4_128,
-        .vec_dot_type             = GGML_TYPE_F32,
+        .vec_dot                  = ggml_vec_dot_vq4_128_q8_0,
+        .vec_dot_type             = GGML_TYPE_Q8_0,
         .nrows                    = 1,
     },
     [GGML_TYPE_VQ4_64] = {
         .from_float               = NULL,
-        .vec_dot                  = ggml_vec_dot_vq4_64,
-        .vec_dot_type             = GGML_TYPE_F32,
+        .vec_dot                  = ggml_vec_dot_vq4_64_q8_0,
+        .vec_dot_type             = GGML_TYPE_Q8_0,
         .nrows                    = 1,
     },
 
@@ -490,24 +489,6 @@ static struct ggml_type_traits_cpu type_traits_cpu[GGML_TYPE_COUNT] = {
 
 const struct ggml_type_traits_cpu * ggml_get_type_traits_cpu(enum ggml_type type) {
     return &type_traits_cpu[type];
-}
-
-// Prototype gate for the Hy4c integer dots.  STRATA_HY4C_INT8_DOT, read once before the backend serves a graph,
-// swaps the four types from the f32 activation dot to the Q8_1 activation plus int8 codebook dot.  Unset leaves the
-// default traits untouched.
-static void ggml_hy4c_q8_1_traits_init(void) {
-    if (getenv("STRATA_HY4C_INT8_DOT") == NULL) {
-        return;
-    }
-
-    type_traits_cpu[GGML_TYPE_CSQ8].vec_dot        = ggml_vec_dot_csq8_q8_1;
-    type_traits_cpu[GGML_TYPE_CSQ8].vec_dot_type   = GGML_TYPE_Q8_1;
-    type_traits_cpu[GGML_TYPE_CSQ4].vec_dot        = ggml_vec_dot_csq4_q8_1;
-    type_traits_cpu[GGML_TYPE_CSQ4].vec_dot_type   = GGML_TYPE_Q8_1;
-    type_traits_cpu[GGML_TYPE_VQ4_128].vec_dot     = ggml_vec_dot_vq4_128_q8_1;
-    type_traits_cpu[GGML_TYPE_VQ4_128].vec_dot_type = GGML_TYPE_Q8_1;
-    type_traits_cpu[GGML_TYPE_VQ4_64].vec_dot      = ggml_vec_dot_vq4_64_q8_1;
-    type_traits_cpu[GGML_TYPE_VQ4_64].vec_dot_type = GGML_TYPE_Q8_1;
 }
 
 //
@@ -1385,7 +1366,7 @@ static void ggml_cpu_bf16_to_vec_dot_type(const ggml_bf16_t * x, void * y, int64
     }
 }
 
-// apply the scale of a (src[2]) carried by ggml_mul_mat_ext, broadcast over dst
+// apply the weight scale (src[2]) carried by ggml_mul_mat_ext, broadcast over dst
 static void ggml_compute_forward_mul_mat_scale(
         const struct ggml_compute_params * params,
               struct ggml_tensor * dst) {
@@ -1798,7 +1779,7 @@ static void * incr_ptr_aligned(void ** p, size_t size, size_t align) {
     return ptr;
 }
 
-// apply the scale of as (src[3]) carried by ggml_mul_mat_id_ext: per-tensor [1],
+// apply the weight scale (src[3]) carried by ggml_mul_mat_id_ext: per-tensor [1],
 // per-expert [n_expert] or per-channel-per-expert [n_out, n_expert], indexed via ids
 static void ggml_compute_forward_mul_mat_id_scale(
         const struct ggml_compute_params * params,
@@ -4361,7 +4342,6 @@ void ggml_cpu_init(void) {
     static bool is_first_call = true;
 
     if (is_first_call) {
-        ggml_hy4c_q8_1_traits_init();
         ggml_cpu_tq_init();
         // initialize GELU, Quick GELU, SILU and EXP F32 tables
         {

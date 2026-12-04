@@ -151,7 +151,7 @@ class DrafterPackage:
 
 #: Families a ``models`` entry may name that this Control knows how to install (GGUF architectures the engine runs: ``strata --families``). A model of another family
 #: is still listed, as "not available on this engine"; it is never offered to install.
-MODEL_FAMILIES_INSTALLABLE = ("qwen4exp", "qwen35moe")
+MODEL_FAMILIES_INSTALLABLE = ("qwen4exp",)
 _MODEL_ID = re.compile(r"[a-z0-9][a-z0-9.-]{1,39}")
 _MODEL_FAMILY = re.compile(r"[a-z0-9_]{2,32}")
 _MODEL_REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,95}/[A-Za-z0-9][A-Za-z0-9._-]{0,95}")
@@ -484,8 +484,8 @@ def _model_entry(item) -> FeedModel:
     if not isinstance(kv, int) or isinstance(kv, bool) or kv < 0 or not isinstance(drafts, int) or isinstance(drafts, bool) or not 0 <= drafts <= 8 \
             or not _number(state, 0, 64):
         raise FeedError(f"the feed's {where} has an invalid kv_bytes_per_token, mtp_drafts or state_gb")
-    if family == "qwen35moe" and kv <= 0:
-        raise FeedError(f"the feed's {where} (family qwen35moe) needs kv_bytes_per_token")
+    if family == "qwen4exp" and kv <= 0:
+        raise FeedError(f"the feed's {where} (family qwen4exp) needs kv_bytes_per_token")
     here = f"the feed's {where}"
     return FeedModel(id=ident, title=_model_text(item, "title", here, limit=80), by=_model_text(item, "by", here, limit=160),
                      about=_model_text(item, "about", here, limit=400, required=False),

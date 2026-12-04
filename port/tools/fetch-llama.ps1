@@ -2,23 +2,22 @@
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File port/tools/fetch-llama.ps1
 #
-# Upstream llama.cpp is not vendored here: three thousand files of somebody else's source, 99% of them untouched, do not
+# Upstream llama.cpp is not vendored here: four thousand files of somebody else's source, 99% of them untouched, do not
 # belong in a tree this small. What is kept is the part that is ours - `port/llama-overlay-vanilla/`, the files this port
 # changes or adds, at their real paths - and this script, which downloads the pinned vanilla commit and copies the overlay
 # over it. The result is `third_party/llama.cpp`, the tree `BUILD-WOA.md` builds from.
 #
-# The pin below is the commit the tree is verified on (tag b12939).  The measurements that used to be quoted here were
+# The pin below is the commit the tree is verified on (tag b12870).  The measurements that used to be quoted here were
 # taken on an older pin; they are kept in `port/docs/PERFORMANCE-LOG.md` with the commit they belong to, and are not a
 # claim about this pin. `port/docs/MAINTAINER.md` has the composition and the pitfalls.
 #
-# The overlay can only add or replace files, so the upstream files and directories this branch drops are listed in
-# $Prune below and deleted after the overlay is copied (a directory entry removes its subtree). `port/docs/UPSTREAM-PATCHES.md`
-# says why each one goes.
+# The overlay can only add or replace files, so the upstream files this branch drops are listed in $Prune below and
+# deleted after the overlay is copied. `port/docs/UPSTREAM-PATCHES.md` says why each one goes.
 #
 # `-Verify` runs the feature checker and a CMake configure so a broken tree says so instead of printing "ready".
 
 param(
-    [string]$Pin = "0df40737cdbfc607aab2f21a5b75eec6d36be656",   # tag b12939
+    [string]$Pin = "c2d2fc6a1066f773b57ff63d4aaec32132240186",   # tag b12870
     [string]$Repo = "ggml-org/llama.cpp",
     [string]$Dest = "",
     [string]$Overlay = "port\llama-overlay-vanilla",
@@ -32,10 +31,12 @@ if (-not $Dest) { $Dest = Join-Path $root "third_party\llama.cpp" }
 
 # Upstream files this branch does not carry: the overlay cannot express a deletion, so they are removed here.
 $prune = @(
-    # The cooperative-matrix convolution shader. This port does build CONV_2D for the picture path, but it runs
-    # through conv2d_mm / conv_x290; conv_halo would add a coopmat pipeline set on every Vulkan device that reports
-    # the extension for no carried shape, so it is pruned.
+    # b12870's cooperative-matrix convolution. No model this branch carries builds a CONV_2D/CONV_3D node, and the
+    # shader costs a coopmat pipeline set on every Vulkan device that reports the extension. The older conv2d_mm /
+    # conv3d_mm path stays, so the ops themselves are still dispatched.
     "ggml\src\ggml-vulkan\vulkan-shaders\conv_halo.comp",
+    # qwen35moe only served Qwen3.6-35B-A3B and Ornith-1.5, both retired in favour of qwen4exp / qwen35 (Bonsai).
+    "src\models\qwen35moe.cpp",
     # The original Vulkan flash-attention kernel and the shaders only its dispatch used.  Its K/V scan loop cannot
     # execute on this Adreno driver (the dispatch never retires and the next submit fails with
     # VK_ERROR_INITIALIZATION_FAILED), so the backend reports FLASH_ATTN_EXT unsupported and attention runs on the
@@ -110,98 +111,7 @@ $prune = @(
     "tools\mtmd\models\yasa2.cpp",
     "tools\mtmd\models\youtuvl.cpp",
     "tools\mtmd\models\yue2-gen.cpp",
-    "tools\mtmd\models\zonos3-spkenc.cpp",
-    # Backends this branch does not carry.  The build is CPU + Vulkan, with the Hexagon host backend opt-in; the other
-    # sixteen source trees have no target in any configuration this port builds, and ggml/src/CMakeLists.txt rejects
-    # their GGML_* options.  b12939 adds no backend this branch carries; ggml/src/CMakeLists.txt still rejects the
-    # pruned options.  1,217 files / 15,426,657 bytes in all.
-    "ggml\src\ggml-blas",
-    "ggml\src\ggml-cann",
-    "ggml\src\ggml-cuda",
-    "ggml\src\ggml-et",
-    "ggml\src\ggml-hip",
-    "ggml\src\ggml-hrx",
-    "ggml\src\ggml-metal",
-    "ggml\src\ggml-musa",
-    "ggml\src\ggml-opencl",
-    "ggml\src\ggml-openvino",
-    "ggml\src\ggml-rpc",
-    "ggml\src\ggml-sycl",
-    "ggml\src\ggml-virtgpu",
-    "ggml\src\ggml-webgpu",
-    "ggml\src\ggml-zdnn",
-    "ggml\src\ggml-zendnn",
-    # Ergo / Olala are not carried by strata-vk (the branch runs Qwen/Hy4 packs).  The model, parser and
-    # template are removed; the overlay also drops the arch switch, the base class and the chat/parser hooks.
-    "src\models\ergo.cpp",
-    "common\parsers\olala.cpp",
-    "models\templates\OVHaiLLM-Olala-v1.0-mini.jinja",
-    # The backend-only tools, example and tests that the same options gate.  27 files / 108,659 bytes.
-    "examples\sycl",
-    "tests\test-metal-graph-optimize.cpp",
-    "tests\test-rpc-multi-server.cpp",
-    "tests\test-rpc-multi-server.sh",
-    "tests\test-rpc-unreachable.cpp",
-    "tools\rpc",
-    "tools\tuning",
-    # Upstream's repository furniture and the programs this branch does not build or ship.  None is an input to a
-    # carried target: the four binaries are built from src/, common/, ggml/, vendor/, tools\{cli,perplexity,mtmd} and
-    # port/engine, and `examples/CMakeLists.txt` (overlay) is trimmed to the Strata block.  329 files / 1,932,862 bytes;
-    # the reachability evidence is in port/docs/UPSTREAM-PATCHES.md.
-    ".github",
-    ".devops",
-    "build-xcframework.sh",
-    "docs\backend",
-    "docs\xcframework.md",
-    "scripts\apple",
-    "tests\fusion",
-    # Every upstream example program, and the conversion helper that lived beside them.  No example is a prerequisite
-    # of llama-cli, llama-perplexity, strata-vision, strata-vk or of a test source.
-    "examples\batched",
-    "examples\batched.swift",
-    "examples\convert-llama2c-to-ggml",
-    "examples\debug",
-    "examples\deprecation-warning",
-    "examples\diffusion",
-    "examples\embedding",
-    "examples\eval-callback",
-    "examples\gen-docs",
-    "examples\gguf",
-    "examples\gguf-hash",
-    "examples\idle",
-    "examples\llama-eval",
-    "examples\llama.android",
-    "examples\llama.swiftui",
-    "examples\lookahead",
-    "examples\lookup",
-    "examples\model-conversion",
-    "examples\parallel",
-    "examples\passkey",
-    "examples\retrieval",
-    "examples\simple",
-    "examples\simple-chat",
-    "examples\simple-cmake-pkg",
-    "examples\speculative",
-    "examples\speculative-simple",
-    "examples\test-cmake",
-    "examples\training",
-    "examples\convert_legacy_llama.py",
-    # Upstream content that no carried target, test or tool reads, measured 2026-12-02.  The docs/ops CSVs are the
-    # generated backend-support tables; only scripts/create_ops_docs.py reads them and no target runs it, while
-    # docs/ops.md stays because needle_bench's corpus is docs/*.md.  The four vocabularies have no CTest
-    # registration (the 15 that test-tokenizer-0 registers stay).  benches/ is upstream's benchmark-result HTML/JSON.
-    # conversion/ is upstream's HF converter package; the carried, packaged converter is third_party/strata-gguf-py/
-    # converter, and the three root scripts here import or rewrite the deleted package.  161 files / 65,899,277 bytes.
-    "docs\ops",
-    "models\ggml-vocab-aquila.gguf",
-    "models\ggml-vocab-baichuan.gguf",
-    "models\ggml-vocab-gpt-neox.gguf",
-    "models\ggml-vocab-nomic-bert-moe.gguf",
-    "benches",
-    "conversion",
-    "convert_hf_to_gguf.py",
-    "convert_hf_to_gguf_update.py",
-    "convert_lora_to_gguf.py"
+    "tools\mtmd\models\zonos3-spkenc.cpp"
 )
 
 $overlay = Join-Path $root $Overlay
@@ -251,12 +161,7 @@ Copy-Item (Join-Path $overlay "*") $Dest -Recurse -Force
 foreach ($rel in $prune) {
     $full = Join-Path $Dest $rel
     if (Test-Path $full) {
-        # A prune entry can be a whole backend directory; Remove-Item needs -Recurse for those.
-        if ((Get-Item -LiteralPath $full).PSIsContainer) {
-            Remove-Item -LiteralPath $full -Recurse -Force
-        } else {
-            Remove-Item -LiteralPath $full -Force
-        }
+        Remove-Item $full -Force
         Write-Host "pruned: $rel"
     }
 }

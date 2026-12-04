@@ -13,26 +13,23 @@ export const catalogVersionLabel=(version:CatalogVersion)=>{if(version.custom&&v
   return [tr(version.edition),label===version.model&&version.edition?'':label].filter(Boolean).join(' · ');};
 /**
  * Models whose picture files Load fetches by itself (strata_control/pictures.py): the Flash-Next GGUF families, which share the original's reader (Swift has its own file).
- * Qwen3.6 and the imported Hy4 pack keep the installer for their pictures. With these the Load of a model that is on this computer never runs the installer again just
+ * Qwen4 and the imported Hy4 pack keep the installer for their pictures. With these the Load of a model that is on this computer never runs the installer again just
  * because the picture files are missing.
  */
 export const PICTURE_FETCH_FAMILIES = ['qwen', 'coder', 'unsloth', 'gyro', 'swift'];
 export const fetchesPictures = (version: { sourceFamily?: string } | undefined, packaged: boolean | undefined) => !!version && packaged === true && PICTURE_FETCH_FAMILIES.includes(version.sourceFamily ?? '');
-/** Whether a display group has a KV-format choice (the Models screen's "Context memory"): Qwen3.6-35B-A3B has none, its engine path ignores --kv and
+/** Whether a display group has a KV-format choice (the Models screen's "Context memory"): Qwen4-35B-A3B has none, its engine path ignores --kv and
  *  setup records no format for it, so the select is not shown there (#5919, owner's decision). Every other group keeps it, except Ternary Bonsai:
  *  setup writes no --kv for it (the engine's own cache), so a choice there would not reach the model either. */
-export const hasKvChoice=(group?:string)=>group!=='qwen3.6'&&group!==ORNITH_FAMILY&&group!==BONSAI_FAMILY;
-/** Qwen3.6-35B-A3B's own order: the Unsloth build, then the Strata packs (strata_control sends them in this order already; the sort keeps it when an
- *  older Control does not), the person's own builds last. Ornith-1.5-35B-A3B is a separate display group here, so it never enters this list. */
-export function orderQwen36Sizes<T extends {model:string;sourceFamily?:string;custom?:boolean}>(sizes:T[]):T[]{
- const rank=(s:T)=>{if(s.custom)return 10;if(s.sourceFamily===ORNITH_FAMILY)return 2;return /^UD-Q4_K_XL$/i.test(s.model)?0:1;};
+export const hasKvChoice=(group?:string)=>group!=='qwen4'&&group!==BONSAI_FAMILY;
+/** Qwen4-35B-A3B's own order: the Unsloth build, then the Strata packs (strata_control sends them in this order already; the sort keeps it when an
+ *  older Control does not), the person's own builds last. */
+export function orderQwen4Sizes<T extends {model:string;sourceFamily?:string;custom?:boolean}>(sizes:T[]):T[]{
+ const rank=(s:T)=>{if(s.custom)return 10;return /^UD-Q4_K_XL$/i.test(s.model)?0:1;};
  return sizes.map((s,i)=>({s,i})).sort((a,b)=>rank(a.s)-rank(b.s)||a.i-b.i).map(x=>x.s);
 }
-/** Ornith-1.5-35B-A3B (setup.py OWN_PATH_FAMILIES['ornith'], the Qwen3.6 engine path): a display group of its own, so its Q4_K_M..Q8_0 sizes are not listed under Qwen3.6. */
-export const ORNITH_FAMILY='ornith';
 /** Ternary Bonsai (setup.py OWN_PATH_FAMILIES['bonsai' / 'bonsai2']): one display group, its 2.5 and 2 sizes told apart by edition. */
 export const BONSAI_FAMILY='bonsai';
-const isOrnithFamily=(family:{family:string;title?:string})=>family.family===ORNITH_FAMILY||/ornith/i.test(family.title??'');
 const isBonsaiFamily=(family:{family:string;title?:string})=>family.family===BONSAI_FAMILY||family.family==='bonsai2'||/ternary\s*bonsai/i.test(family.title??'');
 /** Edge0 (a downloaded directory pack) and the Hy4 pack a person points Strata at are display groups of their own, with the family ids Control gives them; display groups are distinct from the engine's installation family IDs. */
 export function nativeCatalogModels(families:NativeFamily[],installed?:readonly CustomRow[]|null):CatalogModel[]{
@@ -42,24 +39,22 @@ export function nativeCatalogModels(families:NativeFamily[],installed?:readonly 
 }
 function officialCatalogModels(families:NativeFamily[]):CatalogModel[]{
  if(!families.length)return[];
- const groups:CatalogModel[]=[{family:'qwen3.8',title:'Qwen3.8-Flash-Next',about:'',experimental:false,images:false,sizes:[]},{family:'qwen3.6',title:'Qwen3.6-35B-A3B',about:'',experimental:false,images:false,sizes:[]},{family:'edge0',title:'Edge0',about:'',experimental:false,images:false,sizes:[]},{family:'hy4',title:'Hy4 flash',about:'',experimental:false,images:false,sizes:[]}];
- // Ornith-1.5-35B-A3B (#7134) runs on the Qwen3.6 engine path but is its own model: its sizes are a group of their own, listed after Qwen3.6 only when Control offers them (an older Control does not).
- const ornith:CatalogModel={family:ORNITH_FAMILY,title:'Ornith-1.5-35B-A3B',about:'',experimental:false,images:false,sizes:[]};
- // Ternary Bonsai: one group for both releases; each size carries its release as the edition ("2.5" / "2").
+ const groups:CatalogModel[]=[{family:'qwen3.8',title:'Qwen3.8-Flash-Next',about:'',experimental:false,images:false,sizes:[]},{family:'qwen4',title:'Qwen4-35B-A3B',about:'',experimental:false,images:false,sizes:[]},{family:'edge0',title:'Edge0',about:'',experimental:false,images:false,sizes:[]},{family:'hy4',title:'Hy4 flash',about:'',experimental:false,images:false,sizes:[]}];
+  // Ternary Bonsai: one group for both releases; each size carries its release as the edition ("2.5" / "2").
  const bonsai:CatalogModel={family:BONSAI_FAMILY,title:'Ternary Bonsai',about:'',experimental:false,images:false,sizes:[]};
  for(const family of families){
   if(family.feed){groups.push({family:family.family,title:family.title,about:family.about??'',experimental:false,images:family.images,available:family.available,unavailable_reason:family.unavailable_reason,feed:true,sizes:family.sizes.map(size=>({...size,sourceFamily:family.family,edition:'',images:family.images}))});continue;}
-  if(isOrnithFamily(family)){ornith.images ||= family.images;ornith.sizes.push(...family.sizes.map(size=>({...size,sourceFamily:family.family,edition:'',images:family.images})));continue;}
+
   if(isBonsaiFamily(family)){const edition=family.family==='bonsai2'?'2':'2.5';bonsai.images ||= family.images;bonsai.about ||= family.about??'';bonsai.sizes.push(...family.sizes.map(size=>({...size,sourceFamily:family.family,edition,images:family.images})));continue;}
-  const target=/qwen3[._-]?6|35b[-_]?a3b/i.test(family.title+' '+family.family)?groups[1]:family.family==='edge0'?groups[2]:family.family==='hy4'?groups[3]:['qwen','swift','coder','unsloth','gyro'].includes(family.family)||/qwen3[._-]?8|flash.next/i.test(family.title)?groups[0]:undefined;
+  const target=/qwen4|35b[-_]?a3b/i.test(family.title+' '+family.family)?groups[1]:family.family==='edge0'?groups[2]:family.family==='hy4'?groups[3]:['qwen','swift','coder','unsloth','gyro'].includes(family.family)||/qwen3[._-]?8|flash.next/i.test(family.title)?groups[0]:undefined;
   if(!target)continue;
   const edition=target===groups[0]?({swift:'Swift 1.5',coder:'Coder',unsloth:'Unsloth',gyro:'Gyro'} as Record<string,string>)[family.family]??'':'';
   target.images ||= family.images;
   target.sizes.push(...family.sizes.map(size=>({...size,sourceFamily:family.family,edition,images:family.images})));
  }
- if(ornith.sizes.length)groups.splice(2,0,ornith);
+
  if(bonsai.sizes.length)groups.push(bonsai);
- groups[1].sizes=orderQwen36Sizes(groups[1].sizes);
+ groups[1].sizes=orderQwen4Sizes(groups[1].sizes);
  return groups;
 }
 
